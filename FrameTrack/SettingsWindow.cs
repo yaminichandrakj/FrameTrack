@@ -716,7 +716,7 @@ public sealed class SettingsWindow : Window
     private CheckBox Check(string label, Func<bool> get, Action<bool> set)
     {
         var cb = new CheckBox { Content = label, IsChecked = get() };
-        cb.Click += (_, _) => { set(cb.IsChecked == true); Apply(); };
+        cb.Checked += (_, _) => { if (!get()) { set(true); Apply(); } }; cb.Unchecked += (_, _) => { if (get()) { set(false); Apply(); } };
         return cb;
     }
 
@@ -727,7 +727,7 @@ public sealed class SettingsWindow : Window
         if (description != null)
             content.Children.Add(new TextBlock { Text = description, Foreground = Res("TextMuted"), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
         var cb = new CheckBox { Content = content, IsChecked = get(), Style = (Style)FindResource("Switch"), Margin = new Thickness(0, 6, 0, 6) };
-        cb.Click += (_, _) => { set(cb.IsChecked == true); Apply(); };
+        cb.Checked += (_, _) => { if (!get()) { set(true); Apply(); } }; cb.Unchecked += (_, _) => { if (get()) { set(false); Apply(); } };
         return cb;
     }
 
