@@ -30,6 +30,10 @@ public sealed class SettingsWindow : Window
     private readonly TextBlock _recordStatus = new();
     private string _tab = "Stats";
     private int _groupCounter;
+    private readonly HashSet<MetricValue> _expanded = new();
+
+    /// <summary>Tab to open first (used by --ui-preview --tab=Style).</summary>
+    public static string StartTab { get; set; } = "Stats";
 
     private AppSettings S => _c.Settings;
 
@@ -37,6 +41,7 @@ public sealed class SettingsWindow : Window
     {
         _c = controller;
         _original = controller.Settings.Clone();
+        _tab = StartTab;
         Title = "FrameTrack";
         Width = 780;
         Height = 860;
@@ -163,7 +168,7 @@ public sealed class SettingsWindow : Window
         foreach (var name in new[] { "Stats", "Style", "Settings", "About" })
         {
             var rb = new RadioButton { Content = name, GroupName = "tabs", Style = (Style)FindResource("Pill"), IsChecked = name == _tab };
-            rb.Checked += (_, _) => ShowTab(name);
+            rb.Checked += (_, _) => { ShowTab(name); _scroller.ScrollToTop(); };
             _tabs.Children.Add(rb);
         }
         header.Children.Add(_tabs);
@@ -314,16 +319,16 @@ public sealed class SettingsWindow : Window
 
     private UIElement ValueRow(MetricGroup g, MetricValue v, int index, List<SensorChoice> choices)
     {
-        var block = new StackPanel { Margin = new Thickness(30, 6, 0, 8) };
+        var block = new StackPanel { Margin = new Thickness(30, 4, 0, 4) };
 
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var on = new CheckBox { IsChecked = v.Enabled, VerticalAlignment = VerticalAlignment.Center };
         on.Click += (_, _) => { v.Enabled = on.IsChecked == true; Apply(); };
-        var name = new TextBox { Text = v.Name, Margin = new Thickness(12, 0, 8, 0) };
-        name.TextChanged += (_, _) => v.Name = name.Text;
+        var name = new TextBlock { Text = string.IsNullOrWhiteSpace(v.Name) ? "Value" : v.Name, Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         var combo = new ComboBox();
         var items = new List<SensorChoice>(choices);
         var current = items.FirstOrDefault(c => string.Equals(c.Id, v.SensorId, StringComparison.OrdinalIgnoreCase));
@@ -331,15 +336,28 @@ public sealed class SettingsWindow : Window
         combo.ItemsSource = items;
         combo.SelectedItem = current;
         combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is SensorChoice sc) { v.SensorId = sc.Id; Apply(); } };
+        var expanded = _expanded.Contains(v);
+        var details = new WrapPanel { Margin = new Thickness(30, 10, 0, 0), Visibility = expanded ? Visibility.Visible : Visibility.Collapsed };
+        var toggle = Ghost(expanded ? "Done" : "Edit", "Unit, thresholds, indicator and format", () => { });
+        toggle.Margin = new Thickness(6, 0, 0, 0);
+        toggle.Click += (_, _) =>
+        {
+            var show = details.Visibility != Visibility.Visible;
+            details.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            toggle.Content = show ? "Done" : "Edit";
+            if (show) _expanded.Add(v); else _expanded.Remove(v);
+        };
         Grid.SetColumn(name, 1);
         Grid.SetColumn(combo, 2);
+        Grid.SetColumn(toggle, 3);
         top.Children.Add(on);
         top.Children.Add(name);
         top.Children.Add(combo);
+        top.Children.Add(toggle);
         block.Children.Add(top);
 
-        // Details, CleanMeter-style threshold boxes with coloured dots.
-        var details = new WrapPanel { Margin = new Thickness(30, 8, 0, 0) };
+        // Details, with CleanMeter-style threshold boxes and coloured dots.
+        details.Children.Add(Mini("Name", v.Name, 110, t => { v.Name = t; name.Text = t; }));
         details.Children.Add(Mini("Unit", v.Unit, 48, t => { v.Unit = t; Apply(); }));
         details.Children.Add(Mini("Decimals", v.Decimals.ToString(CultureInfo.InvariantCulture), 40, t => { if (int.TryParse(t, out var d)) { v.Decimals = Math.Clamp(d, 0, 3); Apply(); } }));
         details.Children.Add(Mini("Divide by", Num(v.Divisor), 56, t => { if (TryNum(t, out var d)) { v.Divisor = d == 0 ? 1 : d; Apply(); } }));

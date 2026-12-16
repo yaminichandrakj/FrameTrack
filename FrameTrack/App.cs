@@ -32,6 +32,7 @@ public static class Program
 
         // --ui-preview: open only the settings window on a copy of the settings (used to check the UI).
         var preview = args.Contains("--ui-preview", StringComparer.OrdinalIgnoreCase);
+        if (args.FirstOrDefault(a => a.StartsWith("--tab=", StringComparison.OrdinalIgnoreCase)) is { } tab) SettingsWindow.StartTab = tab[6..];
         if (preview)
         {
             var real = AppSettings.FilePath;
