@@ -81,6 +81,8 @@ public sealed class SettingsWindow : Window
         _preview.Build(S);
         if (_c.Sensors?.Latest is { } latest) _preview.Update(latest);
         ShowTab(_tab);
+        // Building a tab moves focus into it, which would scroll the page down; keep each tab opening at the top.
+        _page.RequestBringIntoView += (_, e) => { if (DateTime.UtcNow < _suppressBringIntoViewUntil) e.Handled = true; };
         Loaded += (_, _) => Dispatcher.BeginInvoke(() => { Keyboard.ClearFocus(); _scroller.ScrollToTop(); }, System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
@@ -203,9 +205,12 @@ public sealed class SettingsWindow : Window
         SyncFromSettings();
     }
 
+    private DateTime _suppressBringIntoViewUntil;
+
     private void ShowTab(string name)
     {
         _tab = name;
+        _suppressBringIntoViewUntil = DateTime.UtcNow.AddMilliseconds(800);
         _page.Children.Clear();
         switch (name)
         {
