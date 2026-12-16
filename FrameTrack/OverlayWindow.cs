@@ -180,8 +180,8 @@ public sealed class OverlayWindow : Window
         _s.Anchor = Anchor.Custom;
         _s.CustomAlignX = centredX ? 1 : Left + w / 2 < r.Left + r.Width / 2 ? 0 : 2;
         _s.CustomAlignY = centredY ? 1 : Top + h / 2 < r.Top + r.Height / 2 ? 0 : 2;
-        _s.CustomX = Math.Round(_s.CustomAlignX switch { 1 => Left - (r.Left + (r.Width - w) / 2), 2 => r.Right - (Left + w), _ => Left - r.Left });
-        _s.CustomY = Math.Round(_s.CustomAlignY switch { 1 => Top - (r.Top + (r.Height - h) / 2), 2 => r.Bottom - (Top + h), _ => Top - r.Top });
+        _s.CustomX = 0.0 + Math.Round(_s.CustomAlignX switch { 1 => Left - (r.Left + (r.Width - w) / 2), 2 => r.Right - (Left + w), _ => Left - r.Left });
+        _s.CustomY = 0.0 + Math.Round(_s.CustomAlignY switch { 1 => Top - (r.Top + (r.Height - h) / 2), 2 => r.Bottom - (Top + h), _ => Top - r.Top });
     }
 
     /// <summary>Games sometimes push themselves above other topmost windows; call this periodically.</summary>
