@@ -143,7 +143,7 @@ public sealed class OverlayWindow : Window
             var first = true;
             foreach (var v in g.Values.Where(v => v.Enabled))
             {
-                var value = MakeText("â€“", s.ValueFontSize, valueColor, s.ValueFontWeight);
+                var value = MakeText("\u2013", s.ValueFontSize, valueColor, s.ValueFontWeight);
                 value.TextAlignment = TextAlignment.Right;
                 value.MinWidth = Measure(new string('8', Math.Max(1, v.MinChars)), font, s.ValueFontSize, s.ValueFontWeight);
                 value.Margin = new Thickness(first ? 0 : s.ValueSpacing, 0, 0, 0);
@@ -227,7 +227,7 @@ public sealed class OverlayWindow : Window
 
             if (raw is not { } r || double.IsNaN(r) || double.IsInfinity(r))
             {
-                tb.Text = "â€“";
+                tb.Text = "\u2013";
                 tb.Foreground = normal;
                 continue;
             }
