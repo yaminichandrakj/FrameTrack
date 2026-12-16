@@ -54,7 +54,7 @@ Filename: "{tmp}\dotnet-desktop-runtime.exe"; Parameters: "/install /quiet /nore
 Filename: "{tmp}\PawnIO_setup.exe"; Parameters: "-install -silent"; StatusMsg: "Installing the PawnIO driver..."; Tasks: pawnio; Flags: waituntilterminated
 Filename: "{app}\FrameTrack.exe"; Parameters: "--set-startup=1"; StatusMsg: "Setting up start with Windows..."; Tasks: startup; Flags: runhidden waituntilterminated
 Filename: "{app}\FrameTrack.exe"; Parameters: "--set-startup=0"; Tasks: not startup; Flags: runhidden waituntilterminated
-Filename: "{app}\FrameTrack.exe"; Description: "Launch FrameTrack"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\FrameTrack.exe"; Description: "Launch FrameTrack"; Flags: postinstall nowait skipifsilent runascurrentuser
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM FrameTrack.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopFrameTrack"
