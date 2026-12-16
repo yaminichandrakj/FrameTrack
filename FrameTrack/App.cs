@@ -123,6 +123,18 @@ public sealed class Controller : IDisposable
 
         if (_previewOnly)
         {
+            // Preview runs without admin, so there is no PresentMon: feed the graph made-up frames (~144 fps with hitches).
+            var rnd = new Random(1);
+            var fake = new Queue<double>();
+            OverlayView.FrameSource = n =>
+            {
+                for (var i = 0; i < 8; i++)
+                {
+                    fake.Enqueue(6.9 + rnd.NextDouble() * 0.8 + (rnd.Next(60) == 0 ? 12 + rnd.NextDouble() * 15 : 0));
+                    while (fake.Count > n) fake.Dequeue();
+                }
+                return fake.ToArray();
+            };
             OpenSettings();
             _settingsWindow!.Closed += (_, _) => _app.Shutdown();
             return;
@@ -233,8 +245,8 @@ public sealed class Controller : IDisposable
 
     private void UpdateVisibility()
     {
-        if (_overlay == null || _previewOnly) return;
-        var visible = _overlay.EditMode || _preview || _userForced || (!_userHidden && BaseVisible);
+        if (_overlay == null) return;
+        var visible = _previewOnly || _overlay.EditMode || _preview || _userForced || (!_userHidden && BaseVisible);
         if (visible && !_overlay.IsVisible) { _overlay.Show(); _overlay.Reposition(); }
         else if (!visible && _overlay.IsVisible) _overlay.Hide();
     }
