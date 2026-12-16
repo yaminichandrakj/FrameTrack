@@ -26,6 +26,10 @@ jobs:
       - name: Publish
         run: dotnet publish FrameTrack/FrameTrack.csproj -c Release -o out
 
+      # Same app without the admin requirement, only for checking the settings UI (never released).
+      - name: Publish UI preview build
+        run: dotnet publish FrameTrack/FrameTrack.csproj -c Release -o preview -p:ApplicationManifest=app.preview.manifest
+
       - name: Bundle PresentMon and licences
         shell: pwsh
         run: |
@@ -52,6 +56,11 @@ jobs:
         with:
           name: FrameTrack-win-x64
           path: out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrameTrack-UI-preview
+          path: preview/FrameTrack.exe
 
       - uses: actions/upload-artifact@v4
         with:

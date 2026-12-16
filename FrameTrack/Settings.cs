@@ -9,21 +9,31 @@ namespace FrameTrack;
 public enum OverlayMode { Auto, Always, Off }
 public enum Anchor { TopLeft, TopCenter, TopRight, BottomLeft, BottomCenter, BottomRight, Custom }
 public enum LayoutDirection { Horizontal, Vertical }
+/// <summary>Compact: one thin bar. Pills: each group in its own rounded pill (the CleanMeter look).</summary>
+public enum OverlayStyle { Compact, Pills }
+public enum IndicatorStyle { None, Ring, Bar }
+public enum TemperatureUnit { Celsius, Fahrenheit }
+public enum ValueFormat { Number, DataRate }
 
 /// <summary>One value shown inside a group, e.g. the "62°" in "CPU 34% 62°".</summary>
 public class MetricValue
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>A LibreHardwareMonitor sensor id (e.g. /amdcpu/0/load/0), an auto: id, or fps / fps-1low / frametime.</summary>
+    /// <summary>Shown in settings only, e.g. "Usage" or "Temperature".</summary>
+    public string Name { get; set; } = "";
+    /// <summary>A LibreHardwareMonitor sensor id (e.g. /amdcpu/0/load/0), an auto: id, or fps / fps-1low / fps-01low / frametime.</summary>
     public string SensorId { get; set; } = "";
     public string Unit { get; set; } = "";
     public int Decimals { get; set; } = 0;
     /// <summary>The raw value is divided by this before display (e.g. 1024 for MB to GB).</summary>
     public double Divisor { get; set; } = 1;
-    /// <summary>Values at or above this turn amber. 0 disables.</summary>
+    public ValueFormat Format { get; set; } = ValueFormat.Number;
+    /// <summary>Values at or above this are amber. 0 disables.</summary>
     public double Warn { get; set; } = 0;
-    /// <summary>Values at or above this turn red. 0 disables.</summary>
+    /// <summary>Values at or above this are red. 0 disables.</summary>
     public double Critical { get; set; } = 0;
+    /// <summary>The value at which a ring or bar indicator is full. 0 hides the indicator for this value.</summary>
+    public double IndicatorMax { get; set; } = 100;
     /// <summary>Reserve room for this many characters so the overlay doesn't jitter.</summary>
     public int MinChars { get; set; } = 2;
 }
@@ -37,6 +47,9 @@ public class MetricGroup
 
 public class AppSettings
 {
+    /// <summary>0 when loaded from a file written before versioning; new settings are created as 2.</summary>
+    public int SettingsVersion { get; set; }
+
     // Behaviour
     public OverlayMode Mode { get; set; } = OverlayMode.Auto;
     public bool HideWhenGameNotFocused { get; set; } = true;
@@ -46,11 +59,19 @@ public class AppSettings
     public bool StartWithWindows { get; set; } = false;
     /// <summary>Path to PresentMon.exe; blank uses the copy next to FrameTrack.exe.</summary>
     public string PresentMonPath { get; set; } = "";
+    /// <summary>Exe whose FPS is shown. Blank follows the game in front.</summary>
+    public string FpsApp { get; set; } = "";
+
+    // Burn-in protection for OLED screens: nudge the overlay a few pixels now and then.
+    public bool PixelShift { get; set; } = false;
+    public int PixelShiftDistance { get; set; } = 2;
+    public int PixelShiftIntervalSec { get; set; } = 120;
 
     // Hotkeys
     public string HotkeyToggleOverlay { get; set; } = "Ctrl+Alt+F10";
     public string HotkeyCycleMode { get; set; } = "Ctrl+Alt+F11";
     public string HotkeyEditPosition { get; set; } = "Ctrl+Alt+F9";
+    public string HotkeyRecord { get; set; } = "Ctrl+Alt+F12";
 
     // Placement
     public Anchor Anchor { get; set; } = Anchor.TopLeft;
@@ -61,6 +82,11 @@ public class AppSettings
     public double CustomY { get; set; } = 100;
 
     // Look
+    public OverlayStyle Style { get; set; } = OverlayStyle.Compact;
+    public IndicatorStyle Indicator { get; set; } = IndicatorStyle.None;
+    public bool ShowFrametimeGraph { get; set; } = false;
+    public bool ColorValuesByThreshold { get; set; } = true;
+    public TemperatureUnit TemperatureUnit { get; set; } = TemperatureUnit.Celsius;
     public LayoutDirection Direction { get; set; } = LayoutDirection.Horizontal;
     public double Scale { get; set; } = 1.0;
     public double ValueFontSize { get; set; } = 13;
@@ -79,6 +105,7 @@ public class AppSettings
     public string BackgroundColor { get; set; } = "#0B0D10";
     public string ValueColor { get; set; } = "#F2F4F7";
     public string LabelColor { get; set; } = "#8A93A0";
+    public string GoodColor { get; set; } = "#17B26A";
     public string WarnColor { get; set; } = "#F5B841";
     public string CriticalColor { get; set; } = "#FF5A5F";
     public bool ShowLabels { get; set; } = true;
@@ -111,8 +138,10 @@ public class AppSettings
             Label = "FPS",
             Values =
             {
-                new MetricValue { SensorId = "fps", MinChars = 3 },
-                new MetricValue { SensorId = "fps-1low", MinChars = 3, Enabled = false },
+                new MetricValue { Name = "Frame rate", SensorId = "fps", MinChars = 3, IndicatorMax = 0 },
+                new MetricValue { Name = "Frame time", SensorId = "frametime", Unit = "ms", Decimals = 1, MinChars = 4, IndicatorMax = 0, Enabled = false },
+                new MetricValue { Name = "1% low", SensorId = "fps-1low", MinChars = 3, IndicatorMax = 0, Enabled = false },
+                new MetricValue { Name = "0.1% low", SensorId = "fps-01low", MinChars = 3, IndicatorMax = 0, Enabled = false },
             }
         },
         new MetricGroup
@@ -120,8 +149,9 @@ public class AppSettings
             Label = "CPU",
             Values =
             {
-                new MetricValue { SensorId = "auto:cpu-load", Unit = "%", Warn = 80, Critical = 95 },
-                new MetricValue { SensorId = "auto:cpu-temp", Unit = "\u00b0", Warn = 80, Critical = 90 },
+                new MetricValue { Name = "Usage", SensorId = "auto:cpu-load", Unit = "%", Warn = 80, Critical = 95 },
+                new MetricValue { Name = "Temperature", SensorId = "auto:cpu-temp", Unit = "°", Warn = 80, Critical = 90 },
+                new MetricValue { Name = "Power", SensorId = "auto:cpu-power", Unit = "W", MinChars = 3, IndicatorMax = 0, Enabled = false },
             }
         },
         new MetricGroup
@@ -129,25 +159,42 @@ public class AppSettings
             Label = "GPU",
             Values =
             {
-                new MetricValue { SensorId = "auto:gpu-load", Unit = "%", Warn = 95, Critical = 101 },
-                new MetricValue { SensorId = "auto:gpu-temp", Unit = "\u00b0", Warn = 80, Critical = 88 },
+                new MetricValue { Name = "Usage", SensorId = "auto:gpu-load", Unit = "%", Warn = 95, Critical = 101 },
+                new MetricValue { Name = "Temperature", SensorId = "auto:gpu-temp", Unit = "°", Warn = 80, Critical = 88 },
+                new MetricValue { Name = "Power", SensorId = "auto:gpu-power", Unit = "W", MinChars = 3, IndicatorMax = 0, Enabled = false },
             }
         },
         new MetricGroup
         {
             Label = "VRAM",
-            Values = { new MetricValue { SensorId = "auto:vram-used", Unit = "G", Decimals = 1, Divisor = 1024, MinChars = 3 } }
+            Values = { new MetricValue { Name = "Used", SensorId = "auto:vram-used", Unit = "G", Decimals = 1, Divisor = 1024, MinChars = 3, IndicatorMax = 0 } }
         },
         new MetricGroup
         {
             Label = "RAM",
-            Values = { new MetricValue { SensorId = "auto:ram-load", Unit = "%", Warn = 85, Critical = 95 } }
+            Values =
+            {
+                new MetricValue { Name = "Usage", SensorId = "auto:ram-load", Unit = "%", Warn = 85, Critical = 95 },
+                new MetricValue { Name = "Used", SensorId = "auto:ram-used", Unit = "G", Decimals = 1, MinChars = 3, IndicatorMax = 0, Enabled = false },
+            }
+        },
+        new MetricGroup
+        {
+            Label = "NET",
+            Enabled = false,
+            Values =
+            {
+                new MetricValue { Name = "Download", SensorId = "auto:net-down", Format = ValueFormat.DataRate, MinChars = 4, IndicatorMax = 0 },
+                new MetricValue { Name = "Upload", SensorId = "auto:net-up", Format = ValueFormat.DataRate, MinChars = 4, IndicatorMax = 0 },
+            }
         },
     };
 
     // ---- persistence ----
 
-    public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FrameTrack");
+    /// <summary>Set by --ui-preview so a preview run never touches the real settings.</summary>
+    public static string? FolderOverride { get; set; }
+    public static string Folder => FolderOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FrameTrack");
     public static string FilePath => Path.Combine(Folder, "settings.json");
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -165,7 +212,11 @@ public class AppSettings
             if (File.Exists(FilePath))
             {
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOptions);
-                if (s != null) return s;
+                if (s != null)
+                {
+                    s.Migrate();
+                    return s;
+                }
             }
         }
         catch (Exception ex)
@@ -173,9 +224,45 @@ public class AppSettings
             Log.Write("Failed to load settings: " + ex.Message);
             try { File.Copy(FilePath, FilePath + ".broken", true); } catch { }
         }
-        var fresh = new AppSettings();
+        var fresh = new AppSettings { SettingsVersion = 2 };
         fresh.Save();
         return fresh;
+    }
+
+    /// <summary>Bring settings saved by an older version up to date without losing the user's choices.</summary>
+    private void Migrate()
+    {
+        if (SettingsVersion >= 2) return;
+        var defaults = DefaultGroups();
+        foreach (var g in Groups)
+        {
+            foreach (var v in g.Values)
+            {
+                if (!string.IsNullOrEmpty(v.Name)) continue;
+                var match = defaults.SelectManyValues().Find(d => string.Equals(d.SensorId, v.SensorId, StringComparison.OrdinalIgnoreCase));
+                v.Name = match?.Name ?? "Value";
+                v.IndicatorMax = match?.IndicatorMax ?? (v.Unit is "%" or "°" ? 100 : 0);
+            }
+        }
+        // Add the groups and values that are new in this version, switched off, so nothing changes on screen.
+        foreach (var d in defaults)
+        {
+            var existing = Groups.Find(g => string.Equals(g.Label, d.Label, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                d.Enabled = false;
+                Groups.Add(d);
+                continue;
+            }
+            foreach (var dv in d.Values)
+            {
+                if (existing.Values.Exists(v => string.Equals(v.SensorId, dv.SensorId, StringComparison.OrdinalIgnoreCase))) continue;
+                dv.Enabled = false;
+                existing.Values.Add(dv);
+            }
+        }
+        SettingsVersion = 2;
+        Save();
     }
 
     public void Save()
@@ -192,7 +279,16 @@ public class AppSettings
 
     public AppSettings Clone() =>
         JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, JsonOptions), JsonOptions)!;
+}
 
+internal static class SettingsExtensions
+{
+    public static List<MetricValue> SelectManyValues(this List<MetricGroup> groups)
+    {
+        var all = new List<MetricValue>();
+        foreach (var g in groups) all.AddRange(g.Values);
+        return all;
+    }
 }
 
 public static class Log

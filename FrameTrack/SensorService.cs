@@ -15,7 +15,7 @@ public record SensorInfo(string Id, string Name, string HardwareName, string Typ
 /// </summary>
 public sealed class SensorService : IDisposable
 {
-    public const string Fps = "fps", FpsLow = "fps-1low", Frametime = "frametime";
+    public const string Fps = "fps", FpsLow = "fps-1low", FpsPointOneLow = "fps-01low", Frametime = "frametime";
 
     /// <summary>Ids that pick a sensor by role, so the defaults work on any PC.</summary>
     public static readonly (string id, string description)[] AutoIds =
@@ -29,6 +29,8 @@ public sealed class SensorService : IDisposable
         ("auto:vram-used", "Auto: VRAM used (MB)"),
         ("auto:ram-load", "Auto: RAM load"),
         ("auto:ram-used", "Auto: RAM used (GB)"),
+        ("auto:net-down", "Auto: network download (busiest adapter)"),
+        ("auto:net-up", "Auto: network upload (busiest adapter)"),
     };
 
     private readonly Computer _computer = new()
@@ -133,6 +135,7 @@ public sealed class SensorService : IDisposable
         foreach (var id in wanted)
         {
             if (id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+            if (id.StartsWith("auto:net-", StringComparison.OrdinalIgnoreCase) && hw.HardwareType == HardwareType.Network) return true;
             if (id.StartsWith("auto:", StringComparison.OrdinalIgnoreCase))
             {
                 var s = ResolveAuto(id);
@@ -165,6 +168,7 @@ public sealed class SensorService : IDisposable
         {
             result[Fps] = new SensorInfo(Fps, "Frames per second", "PresentMon · " + frames.App, "Fps", (float)frames.Fps);
             result[FpsLow] = new SensorInfo(FpsLow, "1% low FPS (last 10 s)", "PresentMon · " + frames.App, "Fps", (float)frames.OnePercentLow);
+            result[FpsPointOneLow] = new SensorInfo(FpsPointOneLow, "0.1% low FPS (last 10 s)", "PresentMon · " + frames.App, "Fps", (float)frames.PointOnePercentLow);
             result[Frametime] = new SensorInfo(Frametime, "Frame time (ms)", "PresentMon · " + frames.App, "Time", (float)frames.FrametimeMs);
         }
         return result;
@@ -176,6 +180,8 @@ public sealed class SensorService : IDisposable
 
     private ISensor? ResolveAuto(string autoId)
     {
+        // Network: follow whichever adapter is busiest right now, so never cache it.
+        if (autoId.StartsWith("auto:net-", StringComparison.OrdinalIgnoreCase)) return FindAuto(autoId.ToLowerInvariant());
         if (_autoCache.TryGetValue(autoId, out var cached) && cached != null) return cached;
         var found = FindAuto(autoId.ToLowerInvariant());
         _autoCache[autoId] = found;
@@ -216,9 +222,18 @@ public sealed class SensorService : IDisposable
             "auto:vram-used" => Pick(gpu, SensorType.SmallData, "GPU Memory Used", "D3D Dedicated Memory Used"),
             "auto:ram-load" => Pick(mem, SensorType.Load, "Memory"),
             "auto:ram-used" => Pick(mem, SensorType.Data, "Memory Used"),
+            "auto:net-down" => BusiestNet("Download Speed"),
+            "auto:net-up" => BusiestNet("Upload Speed"),
             _ => null,
         };
     }
+
+    private ISensor? BusiestNet(string name) =>
+        _computer.Hardware.Where(h => h.HardwareType == HardwareType.Network)
+            .SelectMany(h => h.Sensors)
+            .Where(s => s.SensorType == SensorType.Throughput && s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(s => s.Value ?? 0)
+            .FirstOrDefault();
 
     public void Dispose()
     {

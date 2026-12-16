@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace FrameTrack;
 
-public readonly record struct FrameStats(bool HasData, string App, double Fps, double OnePercentLow, double FrametimeMs);
+public readonly record struct FrameStats(bool HasData, string App, double Fps, double OnePercentLow, double PointOnePercentLow, double FrametimeMs);
 
 /// <summary>
 /// Runs Intel PresentMon (bundled as PresentMon.exe next to FrameTrack.exe) and keeps recent frame times per process.
@@ -29,6 +29,8 @@ public sealed class PresentMonService : IDisposable
     private bool _stopping;
 
     public int TargetPid { get; set; }
+    /// <summary>When set, FPS is always taken from this exe instead of the game in front.</summary>
+    public string ForcedApp { get; set; } = "";
     public Func<string, bool>? IsIgnored { get; set; }
     public string Status { get; private set; } = "Not started";
 
@@ -161,7 +163,15 @@ public sealed class PresentMonService : IDisposable
                 _frames.Remove(dead);
 
             ProcessFrames? pick = null;
-            if (TargetPid != 0 && _frames.TryGetValue(TargetPid, out var target) && now - target.Samples.Last().at < ShortWindow)
+            if (!string.IsNullOrWhiteSpace(ForcedApp))
+            {
+                pick = _frames.Values
+                    .Where(f => string.Equals(f.App, ForcedApp.Trim(), StringComparison.OrdinalIgnoreCase) && now - f.Samples.Last().at < ShortWindow)
+                    .OrderByDescending(f => f.Samples.Count)
+                    .FirstOrDefault();
+                if (pick == null) return default;
+            }
+            if (pick == null && TargetPid != 0 && _frames.TryGetValue(TargetPid, out var target) && now - target.Samples.Last().at < ShortWindow)
                 pick = target;
 
             pick ??= _frames.Values
@@ -177,10 +187,18 @@ public sealed class PresentMonService : IDisposable
 
             // 1% low: the frame rate at the 99th-percentile frame time over the long window.
             var all = pick.Samples.Select(s => s.ms).OrderBy(x => x).ToList();
-            var p99 = all[Math.Min(all.Count - 1, (int)Math.Ceiling(all.Count * 0.99) - 1)];
+            double Percentile(double p) => all[Math.Clamp((int)Math.Ceiling(all.Count * p) - 1, 0, all.Count - 1)];
 
-            return new FrameStats(true, pick.App, 1000.0 / avg, 1000.0 / p99, avg);
+            return new FrameStats(true, pick.App, 1000.0 / avg, 1000.0 / Percentile(0.99), 1000.0 / Percentile(0.999), avg);
         }
+    }
+
+    /// <summary>Apps that presented frames in the last 10 seconds, for the "monitored app" list.</summary>
+    public List<string> CurrentApps()
+    {
+        lock (_gate)
+            return _frames.Values.Select(f => f.App).Where(a => a.Length > 0 && a != "<unknown>")
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(a => a, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     // ---------- job object: PresentMon dies with FrameTrack, even after a crash ----------

@@ -3,20 +3,33 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 
 namespace FrameTrack;
 
-/// <summary>Settings, built in code. Every change previews live on the overlay; closing the window saves.</summary>
+/// <summary>
+/// Settings in the style of CleanMeter: pill tabs, cards, a live preview, and the overlay mode always in the header.
+/// Every change applies live; closing the window saves.
+/// </summary>
 public sealed class SettingsWindow : Window
 {
     private readonly Controller _c;
     private readonly AppSettings _original;
-    private readonly TabControl _tabs = new() { Margin = new Thickness(12, 12, 12, 0) };
-
-    private static string Fmt(float v) => float.IsNaN(v) ? "n/a" : v.ToString("0.##", CultureInfo.InvariantCulture);
+    private readonly OverlayView _preview = new();
+    private readonly StackPanel _page = new();
+    private readonly ScrollViewer _scroller;
+    private readonly ContentControl _modeHost = new();
+    private readonly StackPanel _tabs = new() { Orientation = Orientation.Horizontal };
+    private readonly TextBlock _recordStatus = new();
+    private string _tab = "Stats";
+    private int _groupCounter;
 
     private AppSettings S => _c.Settings;
 
@@ -24,47 +37,420 @@ public sealed class SettingsWindow : Window
     {
         _c = controller;
         _original = controller.Settings.Clone();
-        Title = "FrameTrack settings";
-        Width = 640;
-        Height = 720;
-        MinWidth = 520;
-        MinHeight = 420;
+        Title = "FrameTrack";
+        Width = 780;
+        Height = 860;
+        MinWidth = 640;
+        MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        FontFamily = new FontFamily("Segoe UI");
+        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 13;
-        Background = new SolidColorBrush(Color.FromRgb(0xF6, 0xF7, 0xF9));
+        Background = Res("Bg");
+        Foreground = Res("Text");
+        UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+        SourceInitialized += (_, _) => DarkTitleBar();
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(12) };
-        buttons.Children.Add(MakeButton("Reset look to defaults", ResetLook));
-        buttons.Children.Add(MakeButton("Open settings file", () =>
-            Process.Start(new ProcessStartInfo(AppSettings.FilePath) { UseShellExecute = true })));
-        buttons.Children.Add(MakeButton("Revert", Revert));
-        buttons.Children.Add(MakeButton("Done", Close, primary: true));
+        _scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = _page,
+            Padding = new Thickness(24, 4, 24, 24),
+        };
 
         var root = new DockPanel();
-        DockPanel.SetDock(buttons, Dock.Bottom);
-        root.Children.Add(buttons);
-        root.Children.Add(_tabs);
+        var header = BuildHeader();
+        var footer = BuildFooter();
+        DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(header);
+        root.Children.Add(footer);
+        root.Children.Add(_scroller);
         Content = root;
 
+        _c.DataUpdated += OnData;
+        Closed += (_, _) => _c.DataUpdated -= OnData;
         Closing += (_, _) => _c.ApplySettings(S, save: true);
-        BuildTabs();
+
+        _preview.Build(S);
+        if (_c.Sensors?.Latest is { } latest) _preview.Update(latest);
+        ShowTab(_tab);
+    }
+
+    private void OnData(IReadOnlyDictionary<string, SensorInfo> data)
+    {
+        _preview.Update(data);
+        _recordStatus.Text = RecordText();
     }
 
     /// <summary>Called when settings change elsewhere (tray, hotkeys, dragging the overlay).</summary>
     public void SyncFromSettings()
     {
-        var index = _tabs.SelectedIndex;
-        BuildTabs();
-        _tabs.SelectedIndex = index;
+        _modeHost.Content = ModeSwitch();
+        _preview.Build(S);
+        var offset = _scroller.VerticalOffset;
+        ShowTab(_tab);
+        _scroller.ScrollToVerticalOffset(offset);
     }
 
-    private void Apply() => _c.ApplySettings(S, save: false);
+    private void Apply()
+    {
+        _c.ApplySettings(S, save: false);
+        _preview.Build(S);
+    }
+
+    private void Rebuild()
+    {
+        Apply();
+        var offset = _scroller.VerticalOffset;
+        ShowTab(_tab);
+        _scroller.UpdateLayout();
+        _scroller.ScrollToVerticalOffset(offset);
+    }
+
+    // ---------- chrome ----------
+
+    private UIElement BuildHeader()
+    {
+        var header = new StackPanel { Margin = new Thickness(24, 18, 24, 12) };
+
+        var top = new DockPanel { LastChildFill = false };
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        brand.Children.Add(Logo());
+        brand.Children.Add(new TextBlock { Text = "FrameTrack", FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        DockPanel.SetDock(brand, Dock.Left);
+        top.Children.Add(brand);
+
+        var modeRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        modeRow.Children.Add(new TextBlock { Text = "Show overlay", Foreground = Res("TextMuted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+        _modeHost.Content = ModeSwitch();
+        modeRow.Children.Add(_modeHost);
+        DockPanel.SetDock(modeRow, Dock.Right);
+        top.Children.Add(modeRow);
+        header.Children.Add(top);
+
+        // Live preview on a game-like backdrop.
+        var backdrop = new LinearGradientBrush(new GradientStopCollection
+        {
+            new GradientStop(Color.FromRgb(0x5B, 0x16, 0x14), 0),
+            new GradientStop(Color.FromRgb(0xC2, 0x3B, 0x2C), 0.55),
+            new GradientStop(Color.FromRgb(0xF0, 0x7A, 0x52), 1),
+        }, new Point(0, 0), new Point(1, 1));
+        var previewArea = new Grid { Height = 130 };
+        previewArea.Children.Add(new TextBlock
+        {
+            Text = "LIVE PREVIEW", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF)),
+            Margin = new Thickness(14, 10, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+        });
+        previewArea.Children.Add(new Viewbox
+        {
+            Child = _preview,
+            StretchDirection = StretchDirection.DownOnly,
+            Margin = new Thickness(16, 28, 16, 14),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        header.Children.Add(new Border
+        {
+            Background = backdrop,
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(0, 16, 0, 16),
+            Child = previewArea,
+            ClipToBounds = true,
+        });
+
+        foreach (var name in new[] { "Stats", "Style", "Settings", "About" })
+        {
+            var rb = new RadioButton { Content = name, GroupName = "tabs", Style = (Style)FindResource("Pill"), IsChecked = name == _tab };
+            rb.Checked += (_, _) => ShowTab(name);
+            _tabs.Children.Add(rb);
+        }
+        header.Children.Add(_tabs);
+        return header;
+    }
+
+    private UIElement BuildFooter()
+    {
+        var bar = new Border { BorderBrush = Res("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(24, 12, 24, 14) };
+        var dock = new DockPanel();
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        buttons.Children.Add(Btn("Revert changes", Revert));
+        var done = Btn("Done", Close, "PrimaryButton");
+        done.Margin = new Thickness(8, 0, 0, 0);
+        buttons.Children.Add(done);
+        DockPanel.SetDock(buttons, Dock.Right);
+        dock.Children.Add(buttons);
+        dock.Children.Add(new TextBlock { Text = "Changes apply instantly and save automatically.", Foreground = Res("TextSubtle"), VerticalAlignment = VerticalAlignment.Center });
+        bar.Child = dock;
+        return bar;
+    }
+
+    private UIElement ModeSwitch() => Segmented("mode", new[]
+    {
+        (OverlayMode.Auto, "In games"), (OverlayMode.Always, "Always"), (OverlayMode.Off, "Off"),
+    }, () => S.Mode, v => _c.SetMode(v), apply: false);
 
     private void Revert()
     {
         _c.ApplySettings(_original.Clone(), save: true);
         SyncFromSettings();
+    }
+
+    private void ShowTab(string name)
+    {
+        _tab = name;
+        _page.Children.Clear();
+        switch (name)
+        {
+            case "Stats": BuildStats(); break;
+            case "Style": BuildStyle(); break;
+            case "Settings": BuildSettings(); break;
+            default: BuildAbout(); break;
+        }
+    }
+
+    // ---------- Stats ----------
+
+    private sealed record SensorChoice(string Id, string Display)
+    {
+        public override string ToString() => Display;
+    }
+
+    private static string Fmt(float v) => float.IsNaN(v) ? "n/a" : v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private List<SensorChoice> SensorChoices()
+    {
+        var list = new List<SensorChoice>
+        {
+            new(SensorService.Fps, "FPS (1 s average)"),
+            new(SensorService.FpsLow, "FPS 1% low (last 10 s)"),
+            new(SensorService.FpsPointOneLow, "FPS 0.1% low (last 10 s)"),
+            new(SensorService.Frametime, "Frame time (ms)"),
+        };
+        var latest = _c.Sensors?.Latest ?? new Dictionary<string, SensorInfo>();
+        foreach (var (id, description) in SensorService.AutoIds)
+            list.Add(new SensorChoice(id, latest.TryGetValue(id, out var a) ? $"{a.Name} = {Fmt(a.Value)}" : description));
+        foreach (var s in latest.Values.Where(x => x.Id.StartsWith('/')).OrderBy(x => x.HardwareName).ThenBy(x => x.Type).ThenBy(x => x.Name))
+            list.Add(new SensorChoice(s.Id, $"{s.HardwareName} · {s.Name} ({s.Type}) = {Fmt(s.Value)}"));
+        return list;
+    }
+
+    private void BuildStats()
+    {
+        var choices = SensorChoices();
+        if (!choices.Any(c => c.Id.StartsWith('/')))
+            _page.Children.Add(Note("Hardware sensors are still loading (" + (_c.Sensors?.Status ?? "not started") + "). Switch tabs to refresh the list."));
+
+        for (var gi = 0; gi < S.Groups.Count; gi++)
+            _page.Children.Add(GroupCard(S.Groups[gi], gi, choices));
+
+        var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        actions.Children.Add(Btn("+ Add stat group", () =>
+        {
+            S.Groups.Add(new MetricGroup { Label = "NEW", Values = { new MetricValue { Name = "Value" } } });
+            Rebuild();
+        }));
+        var restore = Btn("Restore default stats", () => { S.Groups = AppSettings.DefaultGroups(); Rebuild(); });
+        restore.Margin = new Thickness(8, 0, 0, 0);
+        actions.Children.Add(restore);
+        _page.Children.Add(actions);
+    }
+
+    private UIElement GroupCard(MetricGroup g, int index, List<SensorChoice> choices)
+    {
+        var body = new StackPanel();
+
+        // Header: enable + label + reorder/remove.
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var enabled = new CheckBox { IsChecked = g.Enabled, VerticalAlignment = VerticalAlignment.Center };
+        enabled.Click += (_, _) => { g.Enabled = enabled.IsChecked == true; Apply(); };
+        var label = new TextBox { Text = g.Label, Width = 110, Margin = new Thickness(12, 0, 0, 0), FontWeight = FontWeights.SemiBold };
+        label.TextChanged += (_, _) => { g.Label = label.Text; Apply(); };
+        var tools = new StackPanel { Orientation = Orientation.Horizontal };
+        tools.Children.Add(Ghost("↑", "Move up", () => MoveGroup(index, -1)));
+        tools.Children.Add(Ghost("↓", "Move down", () => MoveGroup(index, 1)));
+        tools.Children.Add(Ghost("Remove", "Remove this group", () => { S.Groups.RemoveAt(index); Rebuild(); }));
+        DockPanel.SetDock(enabled, Dock.Left);
+        DockPanel.SetDock(label, Dock.Left);
+        DockPanel.SetDock(tools, Dock.Right);
+        head.Children.Add(enabled);
+        head.Children.Add(label);
+        head.Children.Add(tools);
+        head.Children.Add(new TextBlock
+        {
+            Text = "label shown on the overlay", Foreground = Res("TextSubtle"), FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0),
+        });
+        body.Children.Add(head);
+
+        // FPS extras, like CleanMeter's "Monitored app".
+        if (g.Values.Any(v => v.SensorId is SensorService.Fps or SensorService.Frametime or SensorService.FpsLow))
+        {
+            var apps = new List<string> { "Auto (the game in front)" };
+            apps.AddRange(_c.PresentMon?.CurrentApps() ?? new List<string>());
+            if (!string.IsNullOrWhiteSpace(S.FpsApp) && !apps.Contains(S.FpsApp, StringComparer.OrdinalIgnoreCase)) apps.Add(S.FpsApp);
+            var combo = new ComboBox { ItemsSource = apps, Width = 260, HorizontalAlignment = HorizontalAlignment.Left };
+            combo.SelectedIndex = string.IsNullOrWhiteSpace(S.FpsApp) ? 0 : apps.FindIndex(a => string.Equals(a, S.FpsApp, StringComparison.OrdinalIgnoreCase));
+            combo.SelectionChanged += (_, _) => { S.FpsApp = combo.SelectedIndex <= 0 ? "" : (string)combo.SelectedItem; Apply(); };
+            var row = Row("Monitored app", combo);
+            row.Margin = new Thickness(30, 0, 0, 4);
+            body.Children.Add(row);
+            var graph = Check("Frame time graph", () => S.ShowFrametimeGraph, v => S.ShowFrametimeGraph = v);
+            graph.Margin = new Thickness(30, 4, 0, 10);
+            body.Children.Add(graph);
+        }
+
+        for (var vi = 0; vi < g.Values.Count; vi++)
+            body.Children.Add(ValueRow(g, g.Values[vi], vi, choices));
+
+        var addValue = Ghost("+ Add value", "Add another value to this group", () => { g.Values.Add(new MetricValue { Name = "Value" }); Rebuild(); });
+        addValue.HorizontalAlignment = HorizontalAlignment.Left;
+        addValue.Margin = new Thickness(22, 4, 0, 0);
+        body.Children.Add(addValue);
+
+        return Card(null, body);
+    }
+
+    private UIElement ValueRow(MetricGroup g, MetricValue v, int index, List<SensorChoice> choices)
+    {
+        var block = new StackPanel { Margin = new Thickness(30, 6, 0, 8) };
+
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(130) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var on = new CheckBox { IsChecked = v.Enabled, VerticalAlignment = VerticalAlignment.Center };
+        on.Click += (_, _) => { v.Enabled = on.IsChecked == true; Apply(); };
+        var name = new TextBox { Text = v.Name, Margin = new Thickness(12, 0, 8, 0) };
+        name.TextChanged += (_, _) => v.Name = name.Text;
+        var combo = new ComboBox();
+        var items = new List<SensorChoice>(choices);
+        var current = items.FirstOrDefault(c => string.Equals(c.Id, v.SensorId, StringComparison.OrdinalIgnoreCase));
+        if (current == null && !string.IsNullOrEmpty(v.SensorId)) { current = new SensorChoice(v.SensorId, v.SensorId + " (not found)"); items.Insert(0, current); }
+        combo.ItemsSource = items;
+        combo.SelectedItem = current;
+        combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is SensorChoice sc) { v.SensorId = sc.Id; Apply(); } };
+        Grid.SetColumn(name, 1);
+        Grid.SetColumn(combo, 2);
+        top.Children.Add(on);
+        top.Children.Add(name);
+        top.Children.Add(combo);
+        block.Children.Add(top);
+
+        // Details, CleanMeter-style threshold boxes with coloured dots.
+        var details = new WrapPanel { Margin = new Thickness(30, 8, 0, 0) };
+        details.Children.Add(Mini("Unit", v.Unit, 48, t => { v.Unit = t; Apply(); }));
+        details.Children.Add(Mini("Decimals", v.Decimals.ToString(CultureInfo.InvariantCulture), 40, t => { if (int.TryParse(t, out var d)) { v.Decimals = Math.Clamp(d, 0, 3); Apply(); } }));
+        details.Children.Add(Mini("Divide by", Num(v.Divisor), 56, t => { if (TryNum(t, out var d)) { v.Divisor = d == 0 ? 1 : d; Apply(); } }));
+        details.Children.Add(Mini("Indicator max", Num(v.IndicatorMax), 56, t => { if (TryNum(t, out var d)) { v.IndicatorMax = Math.Max(0, d); Apply(); } }, "Value at which the ring or bar is full. 0 = no indicator for this value."));
+        details.Children.Add(Mini("Warning", Num(v.Warn), 56, t => { if (TryNum(t, out var d)) { v.Warn = d; Apply(); } }, "Amber at or above this. 0 = off.", "Yellow"));
+        details.Children.Add(Mini("Critical", Num(v.Critical), 56, t => { if (TryNum(t, out var d)) { v.Critical = d; Apply(); } }, "Red at or above this. 0 = off.", "Red"));
+        var format = new ComboBox { ItemsSource = new[] { "Number", "Data rate (KB/s, MB/s)" }, SelectedIndex = v.Format == ValueFormat.DataRate ? 1 : 0, Width = 180 };
+        format.SelectionChanged += (_, _) => { v.Format = format.SelectedIndex == 1 ? ValueFormat.DataRate : ValueFormat.Number; Apply(); };
+        details.Children.Add(Labelled("Format", format));
+        var remove = Ghost("Remove value", "Remove this value", () => { g.Values.RemoveAt(index); Rebuild(); });
+        remove.VerticalAlignment = VerticalAlignment.Bottom;
+        details.Children.Add(remove);
+        block.Children.Add(details);
+        return block;
+    }
+
+    private void MoveGroup(int index, int delta)
+    {
+        var target = index + delta;
+        if (target < 0 || target >= S.Groups.Count) return;
+        (S.Groups[index], S.Groups[target]) = (S.Groups[target], S.Groups[index]);
+        Rebuild();
+    }
+
+    // ---------- Style ----------
+
+    private void BuildStyle()
+    {
+        var look = new StackPanel();
+        look.Children.Add(Row("Style", Segmented("style", new[] { (OverlayStyle.Compact, "Compact bar"), (OverlayStyle.Pills, "Pills") }, () => S.Style, v => S.Style = v)));
+        look.Children.Add(Row("Orientation", Segmented("dir", new[] { (LayoutDirection.Horizontal, "Horizontal"), (LayoutDirection.Vertical, "Vertical") }, () => S.Direction, v => S.Direction = v)));
+        look.Children.Add(Row("Graph", Segmented("ind", new[] { (IndicatorStyle.None, "None"), (IndicatorStyle.Ring, "Ring"), (IndicatorStyle.Bar, "Bar") }, () => S.Indicator, v => S.Indicator = v)));
+        look.Children.Add(Row("Temperature", Segmented("temp", new[] { (TemperatureUnit.Celsius, "°C"), (TemperatureUnit.Fahrenheit, "°F") }, () => S.TemperatureUnit, v => S.TemperatureUnit = v)));
+        var checks = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        checks.Children.Add(Check("Labels", () => S.ShowLabels, v => S.ShowLabels = v));
+        checks.Children.Add(Check("Units", () => S.ShowUnits, v => S.ShowUnits = v));
+        checks.Children.Add(Check("Dividers", () => S.ShowSeparators, v => S.ShowSeparators = v));
+        checks.Children.Add(Check("Text shadow", () => S.TextShadow, v => S.TextShadow = v));
+        checks.Children.Add(Check("Colour numbers by threshold", () => S.ColorValuesByThreshold, v => S.ColorValuesByThreshold = v));
+        checks.Children.Add(Check("Frame time graph", () => S.ShowFrametimeGraph, v => S.ShowFrametimeGraph = v));
+        foreach (FrameworkElement c in checks.Children) c.Margin = new Thickness(0, 6, 22, 6);
+        look.Children.Add(checks);
+        _page.Children.Add(Card("Look", look));
+
+        var pos = new StackPanel();
+        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
+        foreach (var (a, text) in new[]
+        {
+            (Anchor.TopLeft, "Top left"), (Anchor.TopCenter, "Top middle"), (Anchor.TopRight, "Top right"),
+            (Anchor.BottomLeft, "Bottom left"), (Anchor.BottomCenter, "Bottom middle"), (Anchor.BottomRight, "Bottom right"),
+        })
+        {
+            var anchor = a;
+            var rb = new RadioButton { Content = text, GroupName = "anchor", Style = (Style)FindResource("Pill"), IsChecked = S.Anchor == anchor, Margin = new Thickness(0, 0, 8, 8) };
+            rb.Checked += (_, _) => { S.Anchor = anchor; Apply(); };
+            grid.Children.Add(rb);
+        }
+        pos.Children.Add(grid);
+        var drag = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
+        drag.Children.Add(Btn(_c.IsEditing ? "Lock position" : "Unlock to drag and resize", () => { _c.SetEditMode(!_c.IsEditing); Rebuild(); }, _c.IsEditing ? "PrimaryButton" : null));
+        drag.Children.Add(new TextBlock
+        {
+            Text = S.Anchor == Anchor.Custom ? "Using a custom position." : "Drag the overlay, scroll to resize, Shift+scroll for background.",
+            Foreground = Res("TextMuted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0), TextWrapping = TextWrapping.Wrap,
+        });
+        pos.Children.Add(drag);
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        var monitors = screens.Select((s, i) => $"Display {i + 1}  ({s.Bounds.Width}×{s.Bounds.Height}){(s.Primary ? "  primary" : "")}").ToArray();
+        var monitor = new ComboBox { ItemsSource = monitors, SelectedIndex = Math.Clamp(S.MonitorIndex, 0, Math.Max(0, monitors.Length - 1)), Width = 280, HorizontalAlignment = HorizontalAlignment.Left };
+        monitor.SelectionChanged += (_, _) => { if (monitor.SelectedIndex >= 0) { S.MonitorIndex = monitor.SelectedIndex; Apply(); } };
+        pos.Children.Add(Row("Monitor", monitor));
+        pos.Children.Add(SliderRow("Distance from side", -200, 600, 1, () => S.MarginX, v => S.MarginX = v, "0"));
+        pos.Children.Add(SliderRow("Distance from top/bottom", 0, 600, 1, () => S.MarginY, v => S.MarginY = v, "0"));
+        _page.Children.Add(Card("Position", pos));
+
+        var size = new StackPanel();
+        size.Children.Add(SliderRow("Overall scale", 0.4, 4, 0.05, () => S.Scale, v => S.Scale = v, "0.00×"));
+        size.Children.Add(SliderRow("Number size", 6, 40, 0.5, () => S.ValueFontSize, v => S.ValueFontSize = v, "0.#"));
+        size.Children.Add(SliderRow("Label size", 5, 30, 0.5, () => S.LabelFontSize, v => S.LabelFontSize = v, "0.#"));
+        size.Children.Add(SliderRow("Unit size", 5, 30, 0.5, () => S.UnitFontSize, v => S.UnitFontSize = v, "0.#"));
+        size.Children.Add(SliderRow("Number weight", 300, 900, 100, () => S.ValueFontWeight, v => S.ValueFontWeight = (int)v, "0"));
+        size.Children.Add(SliderRow("Label weight", 300, 900, 100, () => S.LabelFontWeight, v => S.LabelFontWeight = (int)v, "0"));
+        _page.Children.Add(Card("Size", size));
+
+        var spacing = new StackPanel();
+        spacing.Children.Add(SliderRow("Padding left/right", 0, 30, 0.5, () => S.PaddingX, v => S.PaddingX = v, "0.#"));
+        spacing.Children.Add(SliderRow("Padding top/bottom", 0, 20, 0.5, () => S.PaddingY, v => S.PaddingY = v, "0.#"));
+        spacing.Children.Add(SliderRow("Between groups", 0, 40, 0.5, () => S.GroupSpacing, v => S.GroupSpacing = v, "0.#"));
+        spacing.Children.Add(SliderRow("Between values", 0, 20, 0.5, () => S.ValueSpacing, v => S.ValueSpacing = v, "0.#"));
+        spacing.Children.Add(SliderRow("After label", 0, 20, 0.5, () => S.LabelSpacing, v => S.LabelSpacing = v, "0.#"));
+        spacing.Children.Add(SliderRow("Corner radius", 0, 20, 0.5, () => S.CornerRadius, v => S.CornerRadius = v, "0.#"));
+        _page.Children.Add(Card("Spacing", spacing));
+
+        var opacity = new StackPanel();
+        opacity.Children.Add(SliderRow("Background", 0, 1, 0.01, () => S.BackgroundOpacity, v => S.BackgroundOpacity = v, "%"));
+        opacity.Children.Add(SliderRow("Whole overlay", 0.1, 1, 0.01, () => S.OverlayOpacity, v => S.OverlayOpacity = v, "%"));
+        _page.Children.Add(Card("Opacity", opacity));
+
+        var colours = new StackPanel();
+        colours.Children.Add(ColourRow("Background", () => S.BackgroundColor, v => S.BackgroundColor = v));
+        colours.Children.Add(ColourRow("Numbers", () => S.ValueColor, v => S.ValueColor = v));
+        colours.Children.Add(ColourRow("Labels and units", () => S.LabelColor, v => S.LabelColor = v));
+        colours.Children.Add(ColourRow("Good (graph)", () => S.GoodColor, v => S.GoodColor = v));
+        colours.Children.Add(ColourRow("Warning", () => S.WarnColor, v => S.WarnColor = v));
+        colours.Children.Add(ColourRow("Critical", () => S.CriticalColor, v => S.CriticalColor = v));
+        colours.Children.Add(TextRow("Font family", () => S.FontFamily, v => S.FontFamily = v));
+        var reset = Btn("Reset look to defaults", ResetLook);
+        reset.HorizontalAlignment = HorizontalAlignment.Left;
+        reset.Margin = new Thickness(0, 12, 0, 0);
+        colours.Children.Add(reset);
+        _page.Children.Add(Card("Colours and font", colours));
     }
 
     private void ResetLook()
@@ -74,352 +460,265 @@ public sealed class SettingsWindow : Window
         S.ValueFontWeight = d.ValueFontWeight; S.LabelFontWeight = d.LabelFontWeight; S.FontFamily = d.FontFamily;
         S.PaddingX = d.PaddingX; S.PaddingY = d.PaddingY; S.GroupSpacing = d.GroupSpacing; S.ValueSpacing = d.ValueSpacing;
         S.LabelSpacing = d.LabelSpacing; S.CornerRadius = d.CornerRadius; S.BackgroundOpacity = d.BackgroundOpacity;
-        S.BackgroundColor = d.BackgroundColor; S.ValueColor = d.ValueColor; S.LabelColor = d.LabelColor;
+        S.BackgroundColor = d.BackgroundColor; S.ValueColor = d.ValueColor; S.LabelColor = d.LabelColor; S.GoodColor = d.GoodColor;
         S.WarnColor = d.WarnColor; S.CriticalColor = d.CriticalColor; S.OverlayOpacity = d.OverlayOpacity;
         S.ShowLabels = d.ShowLabels; S.ShowUnits = d.ShowUnits; S.ShowSeparators = d.ShowSeparators; S.TextShadow = d.TextShadow;
-        S.Direction = d.Direction;
-        Apply();
-        SyncFromSettings();
+        S.Direction = d.Direction; S.Style = d.Style; S.Indicator = d.Indicator; S.ColorValuesByThreshold = d.ColorValuesByThreshold;
+        Rebuild();
     }
 
-    private void BuildTabs()
-    {
-        _tabs.Items.Clear();
-        _tabs.Items.Add(Tab("Look", BuildLook()));
-        _tabs.Items.Add(Tab("Position", BuildPosition()));
-        _tabs.Items.Add(Tab("Sensors", BuildSensors()));
-        _tabs.Items.Add(Tab("Behaviour", BuildBehaviour()));
-    }
+    // ---------- Settings ----------
 
-    private static TabItem Tab(string header, UIElement content) => new()
+    private void BuildSettings()
     {
-        Header = header,
-        Padding = new Thickness(12, 4, 12, 4),
-        Content = new ScrollViewer
+        var when = new StackPanel();
+        when.Children.Add(Row("Show overlay", Segmented("mode2", new[]
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = content,
-            Padding = new Thickness(16, 12, 16, 16),
-            Background = Brushes.White,
-        },
-    };
+            (OverlayMode.Auto, "Only in games"), (OverlayMode.Always, "Always"), (OverlayMode.Off, "Off"),
+        }, () => S.Mode, v => { _c.SetMode(v); }, apply: false)));
+        when.Children.Add(Note("Only in games: shows while a fullscreen or borderless game is in front. Always: shows all the time, everywhere. Off: hidden until you press the show/hide hotkey."));
+        when.Children.Add(Switch("Hide when I alt-tab out of the game", "In \"Only in games\" mode.", () => S.HideWhenGameNotFocused, v => S.HideWhenGameNotFocused = v));
+        when.Children.Add(SliderRow("Hide delay after leaving a game", 0, 10000, 100, () => S.AutoHideDelayMs, v => S.AutoHideDelayMs = (int)v, "0' ms'"));
+        _page.Children.Add(Card("When to show", when));
 
-    // ---------- tabs ----------
-
-    private UIElement BuildLook()
-    {
-        var p = new StackPanel();
-        Heading(p, "Size");
-        AddSlider(p, "Overall scale", 0.4, 4, 0.05, () => S.Scale, v => S.Scale = v, "0.00×");
-        AddSlider(p, "Number size", 6, 40, 0.5, () => S.ValueFontSize, v => S.ValueFontSize = v, "0.#");
-        AddSlider(p, "Label size", 5, 30, 0.5, () => S.LabelFontSize, v => S.LabelFontSize = v, "0.#");
-        AddSlider(p, "Unit size", 5, 30, 0.5, () => S.UnitFontSize, v => S.UnitFontSize = v, "0.#");
-        AddSlider(p, "Number weight", 300, 900, 100, () => S.ValueFontWeight, v => S.ValueFontWeight = (int)v, "0");
-        AddSlider(p, "Label weight", 300, 900, 100, () => S.LabelFontWeight, v => S.LabelFontWeight = (int)v, "0");
-
-        Heading(p, "Spacing");
-        AddSlider(p, "Padding left/right", 0, 30, 0.5, () => S.PaddingX, v => S.PaddingX = v, "0.#");
-        AddSlider(p, "Padding top/bottom", 0, 20, 0.5, () => S.PaddingY, v => S.PaddingY = v, "0.#");
-        AddSlider(p, "Between groups", 0, 40, 0.5, () => S.GroupSpacing, v => S.GroupSpacing = v, "0.#");
-        AddSlider(p, "Between values", 0, 20, 0.5, () => S.ValueSpacing, v => S.ValueSpacing = v, "0.#");
-        AddSlider(p, "After label", 0, 20, 0.5, () => S.LabelSpacing, v => S.LabelSpacing = v, "0.#");
-        AddSlider(p, "Corner radius", 0, 20, 0.5, () => S.CornerRadius, v => S.CornerRadius = v, "0.#");
-
-        Heading(p, "Background and text");
-        AddSlider(p, "Background opacity", 0, 1, 0.01, () => S.BackgroundOpacity, v => S.BackgroundOpacity = v, "0%");
-        AddSlider(p, "Whole overlay opacity", 0.1, 1, 0.01, () => S.OverlayOpacity, v => S.OverlayOpacity = v, "0%");
-        AddCombo(p, "Layout", () => S.Direction, v => S.Direction = v);
-        AddCheck(p, "Show labels (CPU, GPU…)", () => S.ShowLabels, v => S.ShowLabels = v);
-        AddCheck(p, "Show units (%, °)", () => S.ShowUnits, v => S.ShowUnits = v);
-        AddCheck(p, "Show thin dividers between groups", () => S.ShowSeparators, v => S.ShowSeparators = v);
-        AddCheck(p, "Text shadow (readable with no background)", () => S.TextShadow, v => S.TextShadow = v);
-
-        Heading(p, "Colours and font");
-        AddText(p, "Font family", () => S.FontFamily, v => S.FontFamily = v);
-        AddText(p, "Background", () => S.BackgroundColor, v => S.BackgroundColor = v);
-        AddText(p, "Numbers", () => S.ValueColor, v => S.ValueColor = v);
-        AddText(p, "Labels and units", () => S.LabelColor, v => S.LabelColor = v);
-        AddText(p, "Warning", () => S.WarnColor, v => S.WarnColor = v);
-        AddText(p, "Critical", () => S.CriticalColor, v => S.CriticalColor = v);
-        return p;
-    }
-
-    private UIElement BuildPosition()
-    {
-        var p = new StackPanel();
-        Heading(p, "Placement");
-        AddCombo(p, "Corner", () => S.Anchor, v => S.Anchor = v);
-        var screens = System.Windows.Forms.Screen.AllScreens;
-        var monitorNames = screens.Select((s, i) => $"{i + 1}: {s.Bounds.Width}×{s.Bounds.Height}{(s.Primary ? " (primary)" : "")}").ToArray();
-        IndexCombo(p, "Monitor", monitorNames, () => S.MonitorIndex, v => S.MonitorIndex = v);
-        AddSlider(p, "Distance from side", -200, 400, 1, () => S.MarginX, v => S.MarginX = v, "0");
-        AddSlider(p, "Distance from top/bottom", 0, 400, 1, () => S.MarginY, v => S.MarginY = v, "0");
-        Note(p, "Or place it by hand: the button below unlocks the overlay. Drag it anywhere, scroll over it to resize, " +
-                "Shift+scroll to change the background. Double-click it or press Enter to lock it again (also Ctrl+Alt+F9).");
-        p.Children.Add(MakeButton("Move / resize overlay by hand", () => _c.SetEditMode(true), primary: true, left: true));
-        return p;
-    }
-
-    private UIElement BuildBehaviour()
-    {
-        var p = new StackPanel();
-        Heading(p, "When to show");
-        AddCombo(p, "Mode", () => S.Mode, v => { S.Mode = v; _c.SetMode(v); });
-        Note(p, "Auto: shows only while a fullscreen or borderless game is in front. Always: shows all the time. Off: hidden until you press the toggle hotkey.");
-        AddCheck(p, "In Auto, hide when I alt-tab out of the game", () => S.HideWhenGameNotFocused, v => S.HideWhenGameNotFocused = v);
-        AddSlider(p, "Hide delay after leaving a game (ms)", 0, 10000, 100, () => S.AutoHideDelayMs, v => S.AutoHideDelayMs = (int)v, "0");
-
-        Heading(p, "Games");
-        Note(p, "Exe names that always count as games, even in a window (one per line).");
-        AddList(p, () => S.GameProcesses, v => S.GameProcesses = v, 70);
-        p.Children.Add(MakeButton("Add the last app I had in front", () =>
+        var games = new StackPanel();
+        games.Children.Add(Note("Apps that always count as games, even in a window (one exe per line):"));
+        games.Children.Add(ProcessList(() => S.GameProcesses, v => S.GameProcesses = v, 80));
+        var add = Btn("Add the last app I had in front" + (_c.LastForegroundExe is { } last ? $"  ({last})" : ""), () =>
         {
             var exe = _c.LastForegroundExe;
             if (exe == null || S.GameProcesses.Contains(exe, StringComparer.OrdinalIgnoreCase)) return;
             S.GameProcesses.Add(exe);
             S.IgnoredProcesses.RemoveAll(x => string.Equals(x, exe, StringComparison.OrdinalIgnoreCase));
-            Apply();
-            SyncFromSettings();
-        }, left: true));
-        Note(p, "Exe names that never count as games, even fullscreen (browsers, video players…).");
-        AddList(p, () => S.IgnoredProcesses, v => S.IgnoredProcesses = v, 140);
+            Rebuild();
+        });
+        add.HorizontalAlignment = HorizontalAlignment.Left;
+        add.Margin = new Thickness(0, 8, 0, 14);
+        games.Children.Add(add);
+        games.Children.Add(Note("Apps that never count as games, even fullscreen (browsers, video players...):"));
+        games.Children.Add(ProcessList(() => S.IgnoredProcesses, v => S.IgnoredProcesses = v, 140));
+        _page.Children.Add(Card("Games", games));
 
-        Heading(p, "Hotkeys");
-        AddText(p, "Show / hide overlay", () => S.HotkeyToggleOverlay, v => S.HotkeyToggleOverlay = v);
-        AddText(p, "Cycle mode", () => S.HotkeyCycleMode, v => S.HotkeyCycleMode = v);
-        AddText(p, "Move / resize", () => S.HotkeyEditPosition, v => S.HotkeyEditPosition = v);
+        var keys = new StackPanel();
+        keys.Children.Add(TextRow("Show / hide overlay", () => S.HotkeyToggleOverlay, v => S.HotkeyToggleOverlay = v));
+        keys.Children.Add(TextRow("Cycle mode", () => S.HotkeyCycleMode, v => S.HotkeyCycleMode = v));
+        keys.Children.Add(TextRow("Move / resize", () => S.HotkeyEditPosition, v => S.HotkeyEditPosition = v));
+        keys.Children.Add(TextRow("Start / stop recording", () => S.HotkeyRecord, v => S.HotkeyRecord = v));
+        keys.Children.Add(Note("Hotkey changes take effect when you close this window."));
+        _page.Children.Add(Card("Hotkeys", keys));
 
-        Heading(p, "System");
-        AddCheck(p, "Start with Windows", () => S.StartWithWindows, v => S.StartWithWindows = v);
-        AddSlider(p, "Sensor update interval (ms)", 100, 2000, 50, () => S.PollingRateMs, v => S.PollingRateMs = (int)v, "0");
-        AddText(p, "PresentMon.exe path (blank = bundled copy)", () => S.PresentMonPath, v => S.PresentMonPath = v);
-        Note(p, "Sensors: " + (_c.Sensors?.Status ?? "not started") + ". FPS (PresentMon): " + (_c.PresentMon?.Status ?? "not started") + ".");
-        return p;
+        var general = new StackPanel();
+        general.Children.Add(Switch("Start with Windows", "Starts at sign-in, without an admin prompt.", () => S.StartWithWindows, v => S.StartWithWindows = v));
+        general.Children.Add(SliderRow("Update interval", 100, 2000, 50, () => S.PollingRateMs, v => S.PollingRateMs = (int)v, "0' ms'"));
+        _page.Children.Add(Card("General", general));
+
+        var burn = new StackPanel();
+        burn.Children.Add(Switch("Pixel shift", "Nudges the overlay a few pixels now and then, to protect OLED screens from burn-in.", () => S.PixelShift, v => S.PixelShift = v));
+        burn.Children.Add(SliderRow("Shift distance", 1, 10, 1, () => S.PixelShiftDistance, v => S.PixelShiftDistance = (int)v, "0' px'"));
+        burn.Children.Add(SliderRow("Shift every", 10, 600, 10, () => S.PixelShiftIntervalSec, v => S.PixelShiftIntervalSec = (int)v, "0' s'"));
+        _page.Children.Add(Card("Burn-in protection", burn));
+
+        var rec = new StackPanel();
+        rec.Children.Add(Note("Records every shown stat to a CSV file (one row per update), for benchmarking."));
+        var recRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+        recRow.Children.Add(Btn(_c.IsRecording ? "Stop recording" : "Start recording", () => { _c.ToggleRecording(); Rebuild(); }, _c.IsRecording ? "PrimaryButton" : null));
+        var open = Btn("Open recordings folder", () => { System.IO.Directory.CreateDirectory(Controller.RecordingsFolder); Process.Start(new ProcessStartInfo(Controller.RecordingsFolder) { UseShellExecute = true }); });
+        open.Margin = new Thickness(8, 0, 0, 0);
+        recRow.Children.Add(open);
+        rec.Children.Add(recRow);
+        _recordStatus.Text = RecordText();
+        _recordStatus.Foreground = Res("TextMuted");
+        _recordStatus.Margin = new Thickness(0, 10, 0, 0);
+        if (_recordStatus.Parent is Panel oldParent) oldParent.Children.Remove(_recordStatus);
+        rec.Children.Add(_recordStatus);
+        _page.Children.Add(Card("Recording", rec));
+
+        var adv = new StackPanel();
+        adv.Children.Add(TextRow("PresentMon.exe path", () => S.PresentMonPath, v => S.PresentMonPath = v));
+        adv.Children.Add(Note("Leave blank to use the copy installed with FrameTrack."));
+        adv.Children.Add(Note("Sensors: " + (_c.Sensors?.Status ?? "not started") + "    FPS: " + (_c.PresentMon?.Status ?? "not started")));
+        var file = Btn("Open settings file", () => Process.Start(new ProcessStartInfo(AppSettings.FilePath) { UseShellExecute = true }));
+        file.HorizontalAlignment = HorizontalAlignment.Left;
+        file.Margin = new Thickness(0, 8, 0, 0);
+        adv.Children.Add(file);
+        _page.Children.Add(Card("Advanced", adv));
     }
 
-    // ---------- sensors ----------
+    private string RecordText() =>
+        _c.IsRecording ? $"Recording to {System.IO.Path.GetFileName(_c.RecordingFile)}  ·  {_c.RecordedRows} rows" : "Not recording.";
 
-    private sealed record SensorChoice(string Id, string Display)
-    {
-        public override string ToString() => Display;
-    }
+    // ---------- About ----------
 
-    private List<SensorChoice> SensorChoices()
+    private void BuildAbout()
     {
-        var list = new List<SensorChoice>
+        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "";
+        var about = new StackPanel();
+        about.Children.Add(new TextBlock { Text = "FrameTrack " + version, FontSize = 16, FontWeight = FontWeights.SemiBold });
+        about.Children.Add(Note("A compact, game-aware FPS and hardware overlay."));
+        about.Children.Add(Note("Sensors by LibreHardwareMonitor (MPL-2.0). Frame timing by Intel PresentMon (MIT). FrameTrack is MIT licensed."));
+        var links = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        links.Children.Add(Btn("GitHub page", () => OpenUrl("https://github.com/yaminichandrakj/FrameTrack")));
+        var rel = Btn("Check for updates", () => OpenUrl("https://github.com/yaminichandrakj/FrameTrack/releases"));
+        rel.Margin = new Thickness(8, 0, 0, 0);
+        links.Children.Add(rel);
+        about.Children.Add(links);
+        _page.Children.Add(Card("About", about));
+
+        var keys = new StackPanel();
+        foreach (var (k, what) in new[]
         {
-            new(SensorService.Fps, "FPS (game in front, 1 s average)"),
-            new(SensorService.FpsLow, "FPS 1% low (last 10 s)"),
-            new(SensorService.Frametime, "Frame time (ms)"),
-        };
-        var latest = _c.Sensors?.Latest ?? new Dictionary<string, SensorInfo>();
-        foreach (var (id, description) in SensorService.AutoIds)
-            list.Add(new SensorChoice(id, latest.TryGetValue(id, out var a) ? $"{a.Name} = {Fmt(a.Value)}" : description));
-        foreach (var s in latest.Values.Where(x => x.Id.StartsWith('/')).OrderBy(x => x.HardwareName).ThenBy(x => x.Type).ThenBy(x => x.Name))
-            list.Add(new SensorChoice(s.Id, $"{s.HardwareName} \u00b7 {s.Name} ({s.Type}) = {Fmt(s.Value)}"));
-        return list;
-    }
-
-    private UIElement BuildSensors()
-    {
-        var p = new StackPanel();
-        var choices = SensorChoices();
-        if (!choices.Any(c => c.Id.StartsWith('/')))
-            Note(p, "Hardware sensors haven't loaded yet. Status: " + (_c.Sensors?.Status ?? "not started"));
-        else
-            Note(p, "Each group is a label followed by one or more values, e.g. \"CPU 34% 62°\". Untick to hide. " +
-                    "Values turn amber at the warning level and red at the critical level (0 = never).");
-
-        for (var gi = 0; gi < S.Groups.Count; gi++)
+            (S.HotkeyToggleOverlay, "Show / hide the overlay"), (S.HotkeyCycleMode, "Cycle mode: in games, always, off"),
+            (S.HotkeyEditPosition, "Move / resize the overlay"), (S.HotkeyRecord, "Start / stop recording"),
+        })
         {
-            var g = S.Groups[gi];
-            var index = gi;
-            var box = new Border
-            {
-                BorderBrush = new SolidColorBrush(Color.FromRgb(0xE1, 0xE4, 0xE8)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(10, 8, 10, 8),
-                Margin = new Thickness(0, 8, 0, 0),
-            };
-            var inner = new StackPanel();
-            box.Child = inner;
-
-            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-            var enabled = new CheckBox { IsChecked = g.Enabled, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
-            enabled.Click += (_, _) => { g.Enabled = enabled.IsChecked == true; Apply(); };
-            var label = new TextBox { Text = g.Label, Width = 90, VerticalContentAlignment = VerticalAlignment.Center };
-            label.TextChanged += (_, _) => { g.Label = label.Text; Apply(); };
-            var tools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            tools.Children.Add(SmallButton("↑", () => MoveGroup(index, -1)));
-            tools.Children.Add(SmallButton("↓", () => MoveGroup(index, 1)));
-            tools.Children.Add(SmallButton("+ value", () => { g.Values.Add(new MetricValue()); Apply(); SyncFromSettings(); }));
-            tools.Children.Add(SmallButton("Remove group", () => { S.Groups.RemoveAt(index); Apply(); SyncFromSettings(); }));
-            DockPanel.SetDock(enabled, Dock.Left);
-            DockPanel.SetDock(label, Dock.Left);
-            head.Children.Add(enabled);
-            head.Children.Add(label);
-            head.Children.Add(tools);
-            inner.Children.Add(head);
-
-            var grid = new Grid();
-            foreach (var w in new[] { 22.0, double.NaN, 44, 40, 52, 48, 48, 26 })
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = double.IsNaN(w) ? new GridLength(1, GridUnitType.Star) : new GridLength(w) });
-            grid.RowDefinitions.Add(new RowDefinition());
-            string[] headers = { "", "Sensor", "Unit", "Dec.", "Divide", "Warn", "Crit", "" };
-            for (var i = 0; i < headers.Length; i++)
-                Put(grid, new TextBlock { Text = headers[i], FontSize = 11, Foreground = Brushes.Gray, Margin = new Thickness(2, 0, 2, 2) }, 0, i);
-
-            for (var vi = 0; vi < g.Values.Count; vi++)
-            {
-                var v = g.Values[vi];
-                var vIndex = vi;
-                var row = vi + 1;
-                grid.RowDefinitions.Add(new RowDefinition());
-
-                var ve = new CheckBox { IsChecked = v.Enabled, VerticalAlignment = VerticalAlignment.Center };
-                ve.Click += (_, _) => { v.Enabled = ve.IsChecked == true; Apply(); };
-                Put(grid, ve, row, 0);
-
-                var combo = new ComboBox { Margin = new Thickness(2), MaxDropDownHeight = 420 };
-                var current = choices.FirstOrDefault(c => c.Id == v.SensorId);
-                var items = new List<SensorChoice>(choices);
-                if (current == null && !string.IsNullOrEmpty(v.SensorId)) { current = new SensorChoice(v.SensorId, v.SensorId + " (not found)"); items.Insert(0, current); }
-                combo.ItemsSource = items;
-                combo.SelectedItem = current;
-                combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is SensorChoice sc) { v.SensorId = sc.Id; Apply(); } };
-                Put(grid, combo, row, 1);
-
-                Put(grid, Field(v.Unit, t => { v.Unit = t; Apply(); }), row, 2);
-                Put(grid, NumField(v.Decimals, d => { v.Decimals = (int)d; Apply(); }), row, 3);
-                Put(grid, NumField(v.Divisor, d => { v.Divisor = d == 0 ? 1 : d; Apply(); }), row, 4);
-                Put(grid, NumField(v.Warn, d => { v.Warn = d; Apply(); }), row, 5);
-                Put(grid, NumField(v.Critical, d => { v.Critical = d; Apply(); }), row, 6);
-                Put(grid, SmallButton("✕", () => { g.Values.RemoveAt(vIndex); Apply(); SyncFromSettings(); }), row, 7);
-            }
-            inner.Children.Add(grid);
-            p.Children.Add(box);
+            var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
+            var key = new Border { Background = Res("Field"), CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 3, 8, 3), Child = new TextBlock { Text = k, FontFamily = new FontFamily("Cascadia Mono, Consolas") }, Width = 140 };
+            DockPanel.SetDock(key, Dock.Left);
+            row.Children.Add(key);
+            row.Children.Add(new TextBlock { Text = what, Foreground = Res("TextMuted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) });
+            keys.Children.Add(row);
         }
+        _page.Children.Add(Card("Hotkeys", keys));
+    }
 
-        var add = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        add.Children.Add(MakeButton("+ Add group", () =>
+    private static void OpenUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    // ---------- building blocks ----------
+
+    private Brush Res(string key) => (Brush)FindResource(key);
+
+    private Border Card(string? title, UIElement content)
+    {
+        var stack = new StackPanel();
+        if (title != null)
+            stack.Children.Add(new TextBlock
+            {
+                Text = title.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("TextMuted"),
+                Margin = new Thickness(0, 0, 0, 14),
+            });
+        stack.Children.Add(content);
+        return new Border
         {
-            S.Groups.Add(new MetricGroup { Label = "NEW", Values = { new MetricValue() } });
-            Apply();
-            SyncFromSettings();
-        }, left: true));
-        add.Children.Add(MakeButton("Restore default groups", () => { S.Groups = AppSettings.DefaultGroups(); Apply(); SyncFromSettings(); }, left: true));
-        add.Children.Add(MakeButton("Refresh sensor values", SyncFromSettings, left: true));
-        p.Children.Add(add);
-        return p;
+            Background = Res("Card"),
+            BorderBrush = Res("Line"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(20, 16, 20, 16),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = stack,
+        };
     }
 
-    private void MoveGroup(int index, int delta)
+    private TextBlock Note(string text) => new()
     {
-        var target = index + delta;
-        if (target < 0 || target >= S.Groups.Count) return;
-        (S.Groups[index], S.Groups[target]) = (S.Groups[target], S.Groups[index]);
-        Apply();
-        SyncFromSettings();
-    }
+        Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Res("TextMuted"), FontSize = 12, Margin = new Thickness(0, 2, 0, 8),
+    };
 
-    private static void Put(Grid g, UIElement e, int row, int col)
+    private Grid Row(string label, UIElement control)
     {
-        Grid.SetRow(e, row);
-        Grid.SetColumn(e, col);
-        g.Children.Add(e);
-    }
-
-    // ---------- small control helpers ----------
-
-    private static void Heading(Panel p, string text) => p.Children.Add(new TextBlock
-    {
-        Text = text,
-        FontSize = 14,
-        FontWeight = FontWeights.SemiBold,
-        Margin = new Thickness(0, p.Children.Count == 0 ? 0 : 18, 0, 6),
-    });
-
-    private static void Note(Panel p, string text) => p.Children.Add(new TextBlock
-    {
-        Text = text,
-        TextWrapping = TextWrapping.Wrap,
-        Foreground = new SolidColorBrush(Color.FromRgb(0x5F, 0x67, 0x73)),
-        FontSize = 12,
-        Margin = new Thickness(0, 2, 0, 6),
-    });
-
-    private static Grid Row(Panel p, string label)
-    {
-        var g = new Grid { Margin = new Thickness(0, 3, 0, 3) };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+        var g = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var t = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
-        g.Children.Add(t);
-        p.Children.Add(g);
+        g.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 12, 0) });
+        if (control is FrameworkElement fe && fe.HorizontalAlignment == HorizontalAlignment.Stretch && control is not Slider && control is not TextBox && control is not DockPanel)
+            fe.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetColumn(control, 1);
+        g.Children.Add(control);
         return g;
     }
 
-    private void AddSlider(Panel p, string label, double min, double max, double step, Func<double> get, Action<double> set, string format)
+    private UIElement Segmented<T>(string group, (T value, string label)[] options, Func<T> get, Action<T> set, bool apply = true)
     {
-        var g = Row(p, label);
+        var name = group + "_" + (++_groupCounter);
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (value, label) in options)
+        {
+            var v = value;
+            var rb = new RadioButton { Content = label, GroupName = name, Style = (Style)FindResource("Segment"), IsChecked = EqualityComparer<T>.Default.Equals(get(), v) };
+            rb.Checked += (_, _) =>
+            {
+                if (EqualityComparer<T>.Default.Equals(get(), v)) return;
+                set(v);
+                if (apply) Apply();
+            };
+            panel.Children.Add(rb);
+        }
+        return new Border
+        {
+            Background = Res("Field"), BorderBrush = Res("LineStrong"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10), Padding = new Thickness(3), Child = panel, HorizontalAlignment = HorizontalAlignment.Left,
+        };
+    }
+
+    private UIElement SliderRow(string label, double min, double max, double step, Func<double> get, Action<double> set, string format)
+    {
         var dock = new DockPanel();
-        var value = new TextBlock { Width = 60, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.DimGray };
+        string Fmt(double v) => format == "%" ? (v * 100).ToString("0", CultureInfo.InvariantCulture) + "%" : v.ToString(format, CultureInfo.InvariantCulture);
+        var value = new TextBlock { Width = 64, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Foreground = Res("TextMuted"), Text = Fmt(get()) };
         var slider = new Slider
         {
             Minimum = min, Maximum = max, Value = Math.Clamp(get(), min, max), SmallChange = step, LargeChange = step * 5,
             TickFrequency = step, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center,
         };
-        string Fmt(double v) => format.EndsWith("%") ? (v * 100).ToString("0", CultureInfo.InvariantCulture) + "%" : v.ToString(format, CultureInfo.InvariantCulture);
-        value.Text = Fmt(get());
         slider.ValueChanged += (_, e) => { set(e.NewValue); value.Text = Fmt(e.NewValue); Apply(); };
         DockPanel.SetDock(value, Dock.Right);
         dock.Children.Add(value);
         dock.Children.Add(slider);
-        Grid.SetColumn(dock, 1);
-        g.Children.Add(dock);
+        return Row(label, dock);
     }
 
-    private void AddCheck(Panel p, string label, Func<bool> get, Action<bool> set)
+    private CheckBox Check(string label, Func<bool> get, Action<bool> set)
     {
-        var cb = new CheckBox { Content = label, IsChecked = get(), Margin = new Thickness(0, 4, 0, 4) };
+        var cb = new CheckBox { Content = label, IsChecked = get() };
         cb.Click += (_, _) => { set(cb.IsChecked == true); Apply(); };
-        p.Children.Add(cb);
+        return cb;
     }
 
-    private void AddCombo<T>(Panel p, string label, Func<T> get, Action<T> set) where T : struct, Enum
+    private UIElement Switch(string label, string? description, Func<bool> get, Action<bool> set)
     {
-        var g = Row(p, label);
-        var cb = new ComboBox { ItemsSource = Enum.GetValues<T>(), SelectedItem = get() };
-        cb.SelectionChanged += (_, _) => { if (cb.SelectedItem is T v) { set(v); Apply(); } };
-        Grid.SetColumn(cb, 1);
-        g.Children.Add(cb);
+        var content = new StackPanel();
+        content.Children.Add(new TextBlock { Text = label });
+        if (description != null)
+            content.Children.Add(new TextBlock { Text = description, Foreground = Res("TextMuted"), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+        var cb = new CheckBox { Content = content, IsChecked = get(), Style = (Style)FindResource("Switch"), Margin = new Thickness(0, 6, 0, 6) };
+        cb.Click += (_, _) => { set(cb.IsChecked == true); Apply(); };
+        return cb;
     }
 
-    private void IndexCombo(Panel p, string label, string[] items, Func<int> get, Action<int> set)
+    private UIElement TextRow(string label, Func<string> get, Action<string> set)
     {
-        var g = Row(p, label);
-        var cb = new ComboBox { ItemsSource = items, SelectedIndex = Math.Clamp(get(), 0, Math.Max(0, items.Length - 1)) };
-        cb.SelectionChanged += (_, _) => { if (cb.SelectedIndex >= 0) { set(cb.SelectedIndex); Apply(); } };
-        Grid.SetColumn(cb, 1);
-        g.Children.Add(cb);
+        var tb = new TextBox { Text = get() };
+        tb.TextChanged += (_, _) => { set(tb.Text); Apply(); };
+        return Row(label, tb);
     }
 
-    private void AddText(Panel p, string label, Func<string> get, Action<string> set)
+    private UIElement ColourRow(string label, Func<string> get, Action<string> set)
     {
-        var g = Row(p, label);
-        var tb = Field(get(), t => { set(t); Apply(); });
-        Grid.SetColumn(tb, 1);
-        g.Children.Add(tb);
+        var swatch = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(6), BorderBrush = Res("LineStrong"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 8, 0) };
+        void Paint(string hex)
+        {
+            try { swatch.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); } catch { }
+        }
+        Paint(get());
+        var tb = new TextBox { Text = get(), Width = 110, FontFamily = new FontFamily("Cascadia Mono, Consolas") };
+        tb.TextChanged += (_, _) => { set(tb.Text); Paint(tb.Text); Apply(); };
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(swatch);
+        row.Children.Add(tb);
+        return Row(label, row);
     }
 
-    private void AddList(Panel p, Func<List<string>> get, Action<List<string>> set, double height)
+    private UIElement ProcessList(Func<List<string>> get, Action<List<string>> set, double height)
     {
         var tb = new TextBox
         {
             Text = string.Join(Environment.NewLine, get()),
             AcceptsReturn = true,
             Height = height,
+            VerticalContentAlignment = VerticalAlignment.Top,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
             FontSize = 12,
@@ -429,49 +728,74 @@ public sealed class SettingsWindow : Window
             set(tb.Text.Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
             Apply();
         };
-        p.Children.Add(tb);
+        return tb;
     }
 
-    private static TextBox Field(string text, Action<string> changed)
+    private UIElement Mini(string label, string text, double width, Action<string> changed, string? tip = null, string? dotColour = null)
     {
-        var tb = new TextBox { Text = text, Margin = new Thickness(2), VerticalContentAlignment = VerticalAlignment.Center };
+        var tb = new TextBox { Text = text, Width = width, Padding = new Thickness(6, 4, 6, 4), ToolTip = tip };
         tb.TextChanged += (_, _) => changed(tb.Text);
-        return tb;
+        return Labelled(label, tb, dotColour, tip);
     }
 
-    private static TextBox NumField(double value, Action<double> changed)
+    private UIElement Labelled(string label, FrameworkElement control, string? dotColour = null, string? tip = null)
     {
-        var tb = new TextBox { Text = value.ToString(CultureInfo.InvariantCulture), Margin = new Thickness(2), VerticalContentAlignment = VerticalAlignment.Center };
-        tb.TextChanged += (_, _) =>
-        {
-            if (double.TryParse(tb.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) changed(d);
-        };
-        return tb;
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        if (dotColour != null)
+            head.Children.Add(new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Fill = Res(dotColour), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+        head.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = Res("TextMuted") });
+        var stack = new StackPanel { Margin = new Thickness(0, 0, 12, 6), ToolTip = tip };
+        stack.Children.Add(head);
+        stack.Children.Add(control);
+        return stack;
     }
 
-    private static Button SmallButton(string text, Action click)
+    private static string Num(double d) => d.ToString(CultureInfo.InvariantCulture);
+    private static bool TryNum(string t, out double d) => double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out d);
+
+    private Button Btn(string text, Action click, string? style = null)
     {
-        var b = new Button { Content = text, Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(2), MinWidth = 24 };
+        var b = new Button { Content = text };
+        if (style != null) b.Style = (Style)FindResource(style);
         b.Click += (_, _) => click();
         return b;
     }
 
-    private static Button MakeButton(string text, Action click, bool primary = false, bool left = false)
+    private Button Ghost(string text, string tip, Action click)
     {
-        var b = new Button
+        var b = Btn(text, click, "GhostButton");
+        b.ToolTip = tip;
+        return b;
+    }
+
+    private UIElement Logo()
+    {
+        var canvas = new Canvas { Width = 28, Height = 28 };
+        canvas.Children.Add(new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(7), Background = Res("Field") });
+        void Bar(double x, double y, double h, Brush b)
         {
-            Content = text,
-            Padding = new Thickness(12, 5, 12, 5),
-            Margin = left ? new Thickness(0, 6, 8, 0) : new Thickness(8, 0, 0, 0),
-            HorizontalAlignment = left ? HorizontalAlignment.Left : HorizontalAlignment.Stretch,
-        };
-        if (primary)
-        {
-            b.Background = new SolidColorBrush(Color.FromRgb(0x25, 0x63, 0xEB));
-            b.Foreground = Brushes.White;
-            b.BorderBrush = b.Background;
+            var r = new Border { Width = 4, Height = h, Background = b, CornerRadius = new CornerRadius(1) };
+            Canvas.SetLeft(r, x);
+            Canvas.SetTop(r, y);
+            canvas.Children.Add(r);
         }
-        b.Click += (_, _) => click();
-        return b;
+        Bar(6, 15, 7, Res("Text"));
+        Bar(12, 7, 15, new SolidColorBrush(Color.FromRgb(0x4C, 0x9F, 0xFF)));
+        Bar(18, 11, 11, Res("Text"));
+        return canvas;
+    }
+
+    // ---------- dark title bar ----------
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    private void DarkTitleBar()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var on = 1;
+        DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+        var caption = 0x001D110C; // #0C111D as COLORREF (BGR)
+        DwmSetWindowAttribute(hwnd, 35, ref caption, sizeof(int)); // DWMWA_CAPTION_COLOR (Windows 11)
     }
 }

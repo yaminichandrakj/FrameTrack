@@ -30,7 +30,17 @@ public static class Program
             return;
         }
 
-        using var mutex = new Mutex(true, "FrameTrack.SingleInstance", out var isNew);
+        // --ui-preview: open only the settings window on a copy of the settings (used to check the UI).
+        var preview = args.Contains("--ui-preview", StringComparer.OrdinalIgnoreCase);
+        if (preview)
+        {
+            var real = AppSettings.FilePath;
+            AppSettings.FolderOverride = Path.Combine(Path.GetTempPath(), "FrameTrack-preview");
+            Directory.CreateDirectory(AppSettings.Folder);
+            if (File.Exists(real)) File.Copy(real, AppSettings.FilePath, true);
+        }
+
+        using var mutex = new Mutex(true, preview ? "FrameTrack.Preview" : "FrameTrack.SingleInstance", out var isNew);
         if (!isNew)
         {
             System.Windows.MessageBox.Show("FrameTrack is already running. Look for it in the system tray.", "FrameTrack");
@@ -38,12 +48,13 @@ public static class Program
         }
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/FrameTrack;component/Theme.xaml") });
         app.DispatcherUnhandledException += (_, e) =>
         {
             Log.Write("Unhandled: " + e.Exception);
             e.Handled = true;
         };
-        var controller = new Controller(app);
+        var controller = new Controller(app, preview);
         app.Startup += (_, _) => controller.Start();
         app.Exit += (_, _) => controller.Dispose();
         app.Run();
@@ -54,7 +65,10 @@ public static class Program
 public sealed class Controller : IDisposable
 {
     private readonly Application _app;
+    private readonly bool _previewOnly;
     private readonly int _ownPid = Environment.ProcessId;
+    private System.IO.StreamWriter? _recorder;
+    private List<(string header, MetricValue value)> _recordColumns = new();
     private AppSettings _s = AppSettings.Load();
     private SensorService? _sensors;
     private PresentMonService? _presentMon;
@@ -74,8 +88,21 @@ public sealed class Controller : IDisposable
     public SensorService? Sensors => _sensors;
     public PresentMonService? PresentMon => _presentMon;
     public AppSettings Settings => _s;
+    public bool IsEditing => _overlay?.EditMode ?? false;
+    public bool IsRecording => _recorder != null;
+    public string? RecordingFile { get; private set; }
+    public int RecordedRows { get; private set; }
+    public static string RecordingsFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FrameTrack Recordings");
 
-    public Controller(Application app) => _app = app;
+    /// <summary>Every sensor snapshot, on the UI thread (the settings preview listens to this).</summary>
+    public event Action<IReadOnlyDictionary<string, SensorInfo>>? DataUpdated;
+
+    public Controller(Application app, bool previewOnly = false)
+    {
+        _app = app;
+        _previewOnly = previewOnly;
+    }
 
     public void Start()
     {
@@ -83,13 +110,20 @@ public sealed class Controller : IDisposable
         _overlay.LayoutEditedByUser += () => { _s.Save(); _settingsWindow?.SyncFromSettings(); };
         _overlay.EditModeExitRequested += () => SetEditMode(false);
 
-        _presentMon = new PresentMonService { IsIgnored = IsIgnoredExe };
-        _presentMon.Start(_s.PresentMonPath);
+        _presentMon = new PresentMonService { IsIgnored = IsIgnoredExe, ForcedApp = _s.FpsApp };
+        if (!_previewOnly) _presentMon.Start(_s.PresentMonPath);
         _sensors = new SensorService(_presentMon, _s.PollingRateMs);
         _sensors.SetWantedIds(WantedIds());
-        _sensors.DataReceived += data => _app.Dispatcher.BeginInvoke(() => _overlay?.UpdateValues(data));
+        _sensors.DataReceived += data => _app.Dispatcher.BeginInvoke(() => OnData(data));
         _sensors.StatusChanged += status => _app.Dispatcher.BeginInvoke(() => UpdateTrayText(status));
         _sensors.Start();
+
+        if (_previewOnly)
+        {
+            OpenSettings();
+            _settingsWindow!.Closed += (_, _) => _app.Shutdown();
+            return;
+        }
 
         CreateTray();
         RegisterHotkeys();
@@ -102,6 +136,54 @@ public sealed class Controller : IDisposable
         if (_s.Mode == OverlayMode.Auto)
             ShowBalloon("FrameTrack is running", "The overlay appears when a game is in front. Ctrl+Alt+F10 toggles it.");
     }
+
+    private void OnData(IReadOnlyDictionary<string, SensorInfo> data)
+    {
+        _overlay?.UpdateValues(data);
+        DataUpdated?.Invoke(data);
+        if (_recorder != null) WriteRecordRow(data);
+    }
+
+    // ---------- recording (CSV) ----------
+
+    public void ToggleRecording()
+    {
+        if (_recorder != null)
+        {
+            _recorder.Dispose();
+            _recorder = null;
+            ShowBalloon("Recording stopped", $"{RecordedRows} rows saved to {Path.GetFileName(RecordingFile)}");
+            return;
+        }
+        try
+        {
+            Directory.CreateDirectory(RecordingsFolder);
+            RecordingFile = Path.Combine(RecordingsFolder, $"FrameTrack {DateTime.Now:yyyy-MM-dd HH-mm-ss}.csv");
+            _recorder = new System.IO.StreamWriter(RecordingFile) { AutoFlush = true };
+            _recordColumns = _s.Groups.Where(g => g.Enabled)
+                .SelectMany(g => g.Values.Where(v => v.Enabled).Select(v => ($"{g.Label} {v.Name}".Trim(), v))).ToList();
+            _recorder.WriteLine("Time," + string.Join(",", _recordColumns.Select(c => Csv(c.header))));
+            RecordedRows = 0;
+            ShowBalloon("Recording started", "Saving stats to " + Path.GetFileName(RecordingFile));
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Recording failed: " + ex.Message);
+            _recorder = null;
+        }
+    }
+
+    private void WriteRecordRow(IReadOnlyDictionary<string, SensorInfo> data)
+    {
+        var cells = _recordColumns.Select(c =>
+            data.TryGetValue(c.value.SensorId, out var s) && !float.IsNaN(s.Value)
+                ? (s.Value / (c.value.Divisor == 0 ? 1 : c.value.Divisor)).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
+                : "");
+        _recorder!.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + "," + string.Join(",", cells));
+        RecordedRows++;
+    }
+
+    private static string Csv(string s) => s.Contains(',') || s.Contains('"') ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
 
     // ---------- visibility logic ----------
 
@@ -148,7 +230,7 @@ public sealed class Controller : IDisposable
 
     private void UpdateVisibility()
     {
-        if (_overlay == null) return;
+        if (_overlay == null || _previewOnly) return;
         var visible = _overlay.EditMode || _preview || _userForced || (!_userHidden && BaseVisible);
         if (visible && !_overlay.IsVisible) { _overlay.Show(); _overlay.Reposition(); }
         else if (!visible && _overlay.IsVisible) _overlay.Hide();
@@ -203,7 +285,8 @@ public sealed class Controller : IDisposable
         _overlay?.Rebuild(_s);
         _sensors?.SetPollingRate(_s.PollingRateMs);
         _sensors?.SetWantedIds(WantedIds());
-        if (save)
+        if (_presentMon != null) _presentMon.ForcedApp = _s.FpsApp;
+        if (save && !_previewOnly)
         {
             _s.Save();
             RegisterHotkeys();
@@ -222,6 +305,7 @@ public sealed class Controller : IDisposable
         _hotkeys.Register(_s.HotkeyToggleOverlay, ToggleOverlay);
         _hotkeys.Register(_s.HotkeyCycleMode, CycleMode);
         _hotkeys.Register(_s.HotkeyEditPosition, () => SetEditMode(!(_overlay?.EditMode ?? false)));
+        _hotkeys.Register(_s.HotkeyRecord, ToggleRecording);
     }
 
     private void ApplyStartup() => ApplyStartup(_s.StartWithWindows);
@@ -307,8 +391,8 @@ public sealed class Controller : IDisposable
 
     private static string ModeText(OverlayMode m) => m switch
     {
-        OverlayMode.Auto => "Auto (games only)",
-        OverlayMode.Always => "Always on",
+        OverlayMode.Auto => "Only in games",
+        OverlayMode.Always => "Always",
         _ => "Off",
     };
 
@@ -316,6 +400,7 @@ public sealed class Controller : IDisposable
     {
         if (_tray == null) return;
         var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add(new Forms.ToolStripMenuItem("Show overlay") { Enabled = false });
         foreach (var mode in new[] { OverlayMode.Auto, OverlayMode.Always, OverlayMode.Off })
         {
             var m = mode;
@@ -324,7 +409,8 @@ public sealed class Controller : IDisposable
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem(_overlay?.EditMode == true ? "Lock position" : "Move / resize overlay", null,
             (_, _) => SetEditMode(!(_overlay?.EditMode ?? false))));
-        menu.Items.Add(new Forms.ToolStripMenuItem("Settings…", null, (_, _) => OpenSettings()));
+        menu.Items.Add(new Forms.ToolStripMenuItem(IsRecording ? "Stop recording" : "Start recording", null, (_, _) => { ToggleRecording(); RefreshTrayMenu(); }));
+        menu.Items.Add(new Forms.ToolStripMenuItem("Settings\u2026", null, (_, _) => OpenSettings()) { Font = new Font(Forms.Control.DefaultFont, System.Drawing.FontStyle.Bold) });
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem("Exit", null, (_, _) => _app.Shutdown()));
         var old = _tray.ContextMenuStrip;
@@ -382,6 +468,7 @@ public sealed class Controller : IDisposable
     public void Dispose()
     {
         _detectTimer.Stop();
+        _recorder?.Dispose();
         _hotkeys?.Dispose();
         _sensors?.Dispose();
         _presentMon?.Dispose();
