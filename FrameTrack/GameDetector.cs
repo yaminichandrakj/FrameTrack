@@ -1,7 +1,7 @@
 using System;
 using System.Linq;
 
-namespace SlimMeter;
+namespace FrameTrack;
 
 /// <summary>
 /// Decides whether a game is in front. A foreground window counts as a game when its exe is in the
@@ -11,23 +11,23 @@ public static class GameDetector
 {
     private static readonly string[] ShellClasses = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd" };
 
-    public static (bool isGame, string? exe) Check(AppSettings s, int ownPid)
+    public static (bool isGame, string? exe, int pid) Check(AppSettings s, int ownPid)
     {
         var hwnd = Native.GetForegroundWindow();
-        if (hwnd == IntPtr.Zero || !Native.IsWindowVisible(hwnd)) return (false, null);
+        if (hwnd == IntPtr.Zero || !Native.IsWindowVisible(hwnd)) return (false, null, 0);
 
         Native.GetWindowThreadProcessId(hwnd, out var pid);
-        if (pid == 0 || pid == ownPid) return (false, null);
+        if (pid == 0 || pid == ownPid) return (false, null, 0);
 
         var exe = Native.ProcessExeName(pid);
-        if (exe == null) return (false, null);
+        if (exe == null) return (false, null, (int)pid);
 
         bool Matches(string entry) => string.Equals(entry.Trim(), exe, StringComparison.OrdinalIgnoreCase);
-        if (s.GameProcesses.Any(Matches)) return (true, exe);
-        if (s.IgnoredProcesses.Any(Matches)) return (false, exe);
-        if (ShellClasses.Contains(Native.ClassName(hwnd))) return (false, exe);
+        if (s.GameProcesses.Any(Matches)) return (true, exe, (int)pid);
+        if (s.IgnoredProcesses.Any(Matches)) return (false, exe, (int)pid);
+        if (ShellClasses.Contains(Native.ClassName(hwnd))) return (false, exe, (int)pid);
 
-        return (CoversMonitor(hwnd), exe);
+        return (CoversMonitor(hwnd), exe, (int)pid);
     }
 
     private static bool CoversMonitor(IntPtr hwnd)

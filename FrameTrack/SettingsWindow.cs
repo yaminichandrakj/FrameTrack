@@ -7,7 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
-namespace SlimMeter;
+namespace FrameTrack;
 
 /// <summary>Settings, built in code. Every change previews live on the overlay; closing the window saves.</summary>
 public sealed class SettingsWindow : Window
@@ -16,11 +16,7 @@ public sealed class SettingsWindow : Window
     private readonly AppSettings _original;
     private readonly TabControl _tabs = new() { Margin = new Thickness(12, 12, 12, 0) };
 
-    private static readonly string[] SensorTypeNames =
-    {
-        "Voltage", "Current", "Power", "Clock", "Temperature", "Load", "Frequency", "Fan", "Flow", "Control",
-        "Level", "Factor", "Data", "SmallData", "Throughput", "TimeSpan", "Timing", "Energy", "Noise",
-    };
+    private static string Fmt(float v) => float.IsNaN(v) ? "n/a" : v.ToString("0.##", CultureInfo.InvariantCulture);
 
     private AppSettings S => _c.Settings;
 
@@ -28,7 +24,7 @@ public sealed class SettingsWindow : Window
     {
         _c = controller;
         _original = controller.Settings.Clone();
-        Title = "SlimMeter settings";
+        Title = "FrameTrack settings";
         Width = 640;
         Height = 720;
         MinWidth = 520;
@@ -196,8 +192,8 @@ public sealed class SettingsWindow : Window
         Heading(p, "System");
         AddCheck(p, "Start with Windows", () => S.StartWithWindows, v => S.StartWithWindows = v);
         AddSlider(p, "Sensor update interval (ms)", 100, 2000, 50, () => S.PollingRateMs, v => S.PollingRateMs = (int)v, "0");
-        AddText(p, "HardwareMonitor.exe path (blank = find CleanMeter's)", () => S.HelperPath, v => S.HelperPath = v);
-        Note(p, "Sensor helper: " + (_c.Client?.Status ?? "not started"));
+        AddText(p, "PresentMon.exe path (blank = bundled copy)", () => S.PresentMonPath, v => S.PresentMonPath = v);
+        Note(p, "Sensors: " + (_c.Sensors?.Status ?? "not started") + ". FPS (PresentMon): " + (_c.PresentMon?.Status ?? "not started") + ".");
         return p;
     }
 
@@ -210,13 +206,17 @@ public sealed class SettingsWindow : Window
 
     private List<SensorChoice> SensorChoices()
     {
-        var list = new List<SensorChoice> { new("fps", "FPS (from PresentMon, averaged)") };
-        var latest = _c.Client?.Latest ?? new Dictionary<string, SensorInfo>();
-        foreach (var s in latest.Values.OrderBy(x => x.HardwareName).ThenBy(x => x.Type).ThenBy(x => x.Name))
+        var list = new List<SensorChoice>
         {
-            var type = s.Type >= 0 && s.Type < SensorTypeNames.Length ? SensorTypeNames[s.Type] : s.Type.ToString();
-            list.Add(new SensorChoice(s.Id, $"{s.HardwareName} · {s.Name} ({type}) = {s.Value.ToString("0.##", CultureInfo.InvariantCulture)}"));
-        }
+            new(SensorService.Fps, "FPS (game in front, 1 s average)"),
+            new(SensorService.FpsLow, "FPS 1% low (last 10 s)"),
+            new(SensorService.Frametime, "Frame time (ms)"),
+        };
+        var latest = _c.Sensors?.Latest ?? new Dictionary<string, SensorInfo>();
+        foreach (var (id, description) in SensorService.AutoIds)
+            list.Add(new SensorChoice(id, latest.TryGetValue(id, out var a) ? $"{a.Name} = {Fmt(a.Value)}" : description));
+        foreach (var s in latest.Values.Where(x => x.Id.StartsWith('/')).OrderBy(x => x.HardwareName).ThenBy(x => x.Type).ThenBy(x => x.Name))
+            list.Add(new SensorChoice(s.Id, $"{s.HardwareName} \u00b7 {s.Name} ({s.Type}) = {Fmt(s.Value)}"));
         return list;
     }
 
@@ -224,8 +224,8 @@ public sealed class SettingsWindow : Window
     {
         var p = new StackPanel();
         var choices = SensorChoices();
-        if (choices.Count == 1)
-            Note(p, "The sensor list is empty because the sensor helper isn't connected yet. Status: " + (_c.Client?.Status ?? "not started"));
+        if (!choices.Any(c => c.Id.StartsWith('/')))
+            Note(p, "Hardware sensors haven't loaded yet. Status: " + (_c.Sensors?.Status ?? "not started"));
         else
             Note(p, "Each group is a label followed by one or more values, e.g. \"CPU 34% 62°\". Untick to hide. " +
                     "Values turn amber at the warning level and red at the critical level (0 = never).");

@@ -1,22 +1,26 @@
-# SlimMeter
+# FrameTrack
 
-A compact, game-aware FPS and hardware overlay for Windows. It uses the sensor helper
-(`HardwareMonitor.exe`) that ships with [CleanMeter](https://github.com/Danil0v3s/CleanMeter), and replaces only the overlay:
+A compact, game-aware FPS and hardware overlay for Windows.
 
-- **Auto mode:** appears only when a fullscreen or borderless game is in front, and hides when you alt-tab.
-  **Always** and **Off** modes are there too.
-- **Compact:** one tight row, for example `FPS 144 | CPU 34% 62° | GPU 97% 71° | VRAM 6.2G | RAM 48%`. The background,
-  padding and spacing are all adjustable, and a soft text shadow keeps it readable even with no background.
-- **Free resizing:** overall scale, separate number, label and unit sizes, weights, spacing, corner radius, opacity
-  and colours. Settings preview live. You can also unlock the overlay, drag it, and scroll over it to resize.
+- **Appears only while you game.** In Auto mode the overlay shows when a fullscreen or borderless game is in front,
+  and hides when you alt-tab. **Always** and **Off** modes are there too.
+- **Compact and clean.** One tight row, e.g. `FPS 144 | CPU 34% 62° | GPU 97% 71° | VRAM 6.2G | RAM 48%`, with a faint
+  background and a soft text shadow that keeps it readable even with no background at all.
+- **Resize everything.** Overall scale, number/label/unit sizes and weights, padding, spacing, corner radius,
+  background and overlay opacity, colours, horizontal or vertical layout. Settings preview live, or unlock the overlay
+  and drag it, scrolling over it to resize.
+- **Accurate FPS.** Intel PresentMon measures the exact game in front (1-second average, optional 1% low).
+- **Standalone.** Sensors come from LibreHardwareMonitor running inside FrameTrack. Defaults pick your CPU, GPU and RAM
+  sensors automatically, and any sensor can be chosen in settings.
 
-## Requirements
+## Install
 
-- Windows 10/11 with the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
-- CleanMeter installed, for `HardwareMonitor.exe`. SlimMeter starts it with an admin prompt if it isn't already running.
-- SlimMeter runs as admin, like the sensor helper. That lets it tell PresentMon to measure only the game in front.
-  "Start with Windows" uses a scheduled task, so there's no admin prompt at logon.
-  Alternatively, put a `HardwareMonitor` folder next to `SlimMeter.exe`, or set its path in settings.
+1. Install the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (x64) if you don't have it.
+2. For CPU temperatures, install the [PawnIO](https://pawnio.eu/) driver, which LibreHardwareMonitor uses.
+3. Download `FrameTrack-win-x64.zip` from [Releases](../../releases), extract it anywhere and run `FrameTrack.exe`.
+
+FrameTrack runs as administrator, because hardware sensors and PresentMon both need it. Turn on
+**Settings → Behaviour → Start with Windows** to start it at logon without an admin prompt (it uses a scheduled task).
 
 ## Hotkeys (changeable)
 
@@ -26,16 +30,20 @@ A compact, game-aware FPS and hardware overlay for Windows. It uses the sensor h
 | Ctrl+Alt+F11 | Cycle mode: Auto → Always → Off |
 | Ctrl+Alt+F9 | Move / resize: drag it, scroll to scale, Shift+scroll for background; double-click or Enter to lock |
 
-Right-click the tray icon for modes and settings. Settings are stored in `%APPDATA%\SlimMeter\settings.json`.
+Right-click the tray icon for modes and settings. Settings are stored in `%APPDATA%\FrameTrack\settings.json`.
 
 ## Game detection
 
 A window counts as a game if its exe is in the **Games** list, or if it covers the whole monitor and is not in the
-**Ignored** list (browsers, Discord, video players and so on). If a game runs windowed, add it from
-Settings → Behaviour → "Add the last app I had in front". Exclusive-fullscreen games can't show any overlay window,
+**Ignored** list (browsers, Discord, video players and so on). If you play a game windowed, add it from
+Settings → Behaviour → "Add the last app I had in front". Games in exclusive fullscreen can't show any overlay window,
 so use borderless mode.
 
 ## Build
 
-GitHub Actions builds every push. Download `SlimMeter-win-x64` from the run's artifacts, or push a `v*` tag to get a
-release zip. To build locally, run `dotnet publish SlimMeter/SlimMeter.csproj -c Release -o out`.
+GitHub Actions builds every push and attaches a zip to every `v*` tag. To build locally:
+`dotnet publish FrameTrack/FrameTrack.csproj -c Release -o out`, then put PresentMon's console exe in `out` as `PresentMon.exe`.
+
+## Licence
+
+MIT. Release builds bundle LibreHardwareMonitorLib (MPL-2.0) and Intel PresentMon (MIT); see `licenses/`.

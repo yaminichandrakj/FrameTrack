@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Windows.Input;
 using System.Windows.Interop;
 
-namespace SlimMeter;
+namespace FrameTrack;
 
 /// <summary>Global hotkeys via RegisterHotKey on a message-only window.</summary>
 public sealed class Hotkeys : IDisposable
@@ -14,7 +14,7 @@ public sealed class Hotkeys : IDisposable
 
     public Hotkeys()
     {
-        _source = new HwndSource(new HwndSourceParameters("SlimMeterHotkeys") { ParentWindow = new IntPtr(-3) /* HWND_MESSAGE */ });
+        _source = new HwndSource(new HwndSourceParameters("FrameTrackHotkeys") { ParentWindow = new IntPtr(-3) /* HWND_MESSAGE */ });
         _source.AddHook(WndProc);
     }
 

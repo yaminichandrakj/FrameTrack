@@ -11,14 +11,13 @@ using System.Windows.Media;
 using System.Windows.Media.Effects;
 using Forms = System.Windows.Forms;
 
-namespace SlimMeter;
+namespace FrameTrack;
 
 /// <summary>The overlay itself: a transparent, click-through, always-on-top strip of readings.</summary>
 public sealed class OverlayWindow : Window
 {
     private readonly Border _root = new();
     private readonly List<(MetricValue cfg, TextBlock text)> _valueBlocks = new();
-    private readonly Queue<(DateTime at, float ms)> _frametimes = new();
     private AppSettings _s;
     private bool _editMode;
     private IntPtr _hwnd;
@@ -30,7 +29,7 @@ public sealed class OverlayWindow : Window
     public OverlayWindow(AppSettings settings)
     {
         _s = settings;
-        Title = "SlimMeter Overlay";
+        Title = "FrameTrack Overlay";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -201,14 +200,6 @@ public sealed class OverlayWindow : Window
 
     public void UpdateValues(IReadOnlyDictionary<string, SensorInfo> data)
     {
-        // FPS comes from PresentMon's per-frame frametime, so average it over about a second to keep it steady.
-        if (data.TryGetValue("/presentmon/frametime", out var ft) && ft.Value > 0)
-        {
-            var now = DateTime.UtcNow;
-            _frametimes.Enqueue((now, ft.Value));
-            while (_frametimes.Count > 1 && (now - _frametimes.Peek().at).TotalMilliseconds > 1000) _frametimes.Dequeue();
-        }
-
         var warn = MakeBrush(_s.WarnColor, 1);
         var crit = MakeBrush(_s.CriticalColor, 1);
         var normal = MakeBrush(_s.ValueColor, 1);
@@ -216,11 +207,7 @@ public sealed class OverlayWindow : Window
         foreach (var (cfg, tb) in _valueBlocks)
         {
             double? raw = null;
-            if (cfg.SensorId == "fps")
-            {
-                if (_frametimes.Count > 0) raw = 1000.0 / _frametimes.Average(f => f.ms);
-            }
-            else if (data.TryGetValue(cfg.SensorId, out var sensor))
+            if (data.TryGetValue(cfg.SensorId, out var sensor))
             {
                 raw = sensor.Value;
             }
@@ -240,7 +227,6 @@ public sealed class OverlayWindow : Window
         }
     }
 
-    public void ResetFps() => _frametimes.Clear();
 
     // ---------- placement ----------
 

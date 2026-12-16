@@ -10,6 +10,9 @@ on:
 permissions:
   contents: write
 
+env:
+  PRESENTMON_VERSION: '2.6.1'
+
 jobs:
   build:
     runs-on: windows-latest
@@ -21,21 +24,27 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Publish
-        run: dotnet publish SlimMeter/SlimMeter.csproj -c Release -o out
+        run: dotnet publish FrameTrack/FrameTrack.csproj -c Release -o out
 
-      - name: Package
+      - name: Bundle PresentMon and licences
         shell: pwsh
         run: |
-          Copy-Item README.md out/
-          Compress-Archive -Path out/* -DestinationPath SlimMeter-win-x64.zip
+          $v = $env:PRESENTMON_VERSION
+          Invoke-WebRequest "https://github.com/GameTechDev/PresentMon/releases/download/v$v/PresentMon-$v-x64.exe" -OutFile out/PresentMon.exe
+          New-Item -ItemType Directory out/licenses | Out-Null
+          Invoke-WebRequest "https://raw.githubusercontent.com/GameTechDev/PresentMon/v$v/LICENSE.txt" -OutFile out/licenses/PresentMon-LICENSE.txt
+          Invoke-WebRequest "https://raw.githubusercontent.com/LibreHardwareMonitor/LibreHardwareMonitor/master/LICENSE" -OutFile out/licenses/LibreHardwareMonitor-LICENSE.txt
+          Copy-Item LICENSE, README.md out/
+          Compress-Archive -Path out/* -DestinationPath FrameTrack-win-x64.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SlimMeter-win-x64
+          name: FrameTrack-win-x64
           path: out/
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: SlimMeter-win-x64.zip
+          files: FrameTrack-win-x64.zip
+          generate_release_notes: true

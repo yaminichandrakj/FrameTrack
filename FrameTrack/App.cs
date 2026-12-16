@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -10,17 +11,17 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
-namespace SlimMeter;
+namespace FrameTrack;
 
 public static class Program
 {
     [STAThread]
     public static void Main()
     {
-        using var mutex = new Mutex(true, "SlimMeter.SingleInstance", out var isNew);
+        using var mutex = new Mutex(true, "FrameTrack.SingleInstance", out var isNew);
         if (!isNew)
         {
-            System.Windows.MessageBox.Show("SlimMeter is already running. Look for it in the system tray.", "SlimMeter");
+            System.Windows.MessageBox.Show("FrameTrack is already running. Look for it in the system tray.", "FrameTrack");
             return;
         }
 
@@ -37,13 +38,14 @@ public static class Program
     }
 }
 
-/// <summary>Owns the overlay, the sensor connection, game detection, hotkeys and the tray icon.</summary>
+/// <summary>Owns the overlay, the sensors, PresentMon, game detection, hotkeys and the tray icon.</summary>
 public sealed class Controller : IDisposable
 {
     private readonly Application _app;
     private readonly int _ownPid = Environment.ProcessId;
     private AppSettings _s = AppSettings.Load();
-    private HardwareMonitorClient? _client;
+    private SensorService? _sensors;
+    private PresentMonService? _presentMon;
     private OverlayWindow? _overlay;
     private Hotkeys? _hotkeys;
     private Forms.NotifyIcon? _tray;
@@ -57,7 +59,8 @@ public sealed class Controller : IDisposable
 
     /// <summary>The last foreground app seen, offered as "add to games" in settings.</summary>
     public string? LastForegroundExe { get; private set; }
-    public HardwareMonitorClient? Client => _client;
+    public SensorService? Sensors => _sensors;
+    public PresentMonService? PresentMon => _presentMon;
     public AppSettings Settings => _s;
 
     public Controller(Application app) => _app = app;
@@ -68,10 +71,13 @@ public sealed class Controller : IDisposable
         _overlay.LayoutEditedByUser += () => { _s.Save(); _settingsWindow?.SyncFromSettings(); };
         _overlay.EditModeExitRequested += () => SetEditMode(false);
 
-        _client = new HardwareMonitorClient(_s.PollingRateMs);
-        _client.DataReceived += data => _app.Dispatcher.BeginInvoke(() => _overlay?.UpdateValues(data));
-        _client.StatusChanged += status => _app.Dispatcher.BeginInvoke(() => UpdateTrayText(status));
-        _client.Start(_s.HelperPath);
+        _presentMon = new PresentMonService { IsIgnored = IsIgnoredExe };
+        _presentMon.Start(_s.PresentMonPath);
+        _sensors = new SensorService(_presentMon, _s.PollingRateMs);
+        _sensors.SetWantedIds(WantedIds());
+        _sensors.DataReceived += data => _app.Dispatcher.BeginInvoke(() => _overlay?.UpdateValues(data));
+        _sensors.StatusChanged += status => _app.Dispatcher.BeginInvoke(() => UpdateTrayText(status));
+        _sensors.Start();
 
         CreateTray();
         RegisterHotkeys();
@@ -82,24 +88,23 @@ public sealed class Controller : IDisposable
         Tick();
 
         if (_s.Mode == OverlayMode.Auto)
-            ShowBalloon("SlimMeter is running", "The overlay appears when a game is in front. Ctrl+Alt+F10 toggles it.");
+            ShowBalloon("FrameTrack is running", "The overlay appears when a game is in front. Ctrl+Alt+F10 toggles it.");
     }
 
     // ---------- visibility logic ----------
 
     private void Tick()
     {
-        var (isGame, exe) = GameDetector.Check(_s, _ownPid);
-        if (exe != null && !string.Equals(exe, "SlimMeter.exe", StringComparison.OrdinalIgnoreCase)) LastForegroundExe = exe;
+        var (isGame, exe, pid) = GameDetector.Check(_s, _ownPid);
+        if (exe != null && !string.Equals(exe, "FrameTrack.exe", StringComparison.OrdinalIgnoreCase)) LastForegroundExe = exe;
 
         if (isGame)
         {
             if (!_gameActive || !string.Equals(exe, _gameExe, StringComparison.OrdinalIgnoreCase))
             {
                 _gameExe = exe;
-                _overlay?.ResetFps();
-                _client?.SelectApp(exe!);
             }
+            if (_presentMon != null) _presentMon.TargetPid = pid;
             _gameActive = true;
             _lastGameSeen = DateTime.UtcNow;
         }
@@ -111,13 +116,21 @@ public sealed class Controller : IDisposable
             {
                 _gameActive = false;
                 _gameExe = null;
-                _client?.SelectApp("Auto");
             }
         }
+
+        // Outside a game (Always mode), measure whatever is in front.
+        if (!_gameActive && _presentMon != null) _presentMon.TargetPid = exe != null && !IsIgnoredExe(exe) ? pid : 0;
 
         UpdateVisibility();
         _overlay?.KeepOnTop();
     }
+
+    private bool IsIgnoredExe(string exe) =>
+        _s.IgnoredProcesses.Any(x => string.Equals(x.Trim(), exe, StringComparison.OrdinalIgnoreCase));
+
+    private IEnumerable<string> WantedIds() =>
+        _s.Groups.Where(g => g.Enabled).SelectMany(g => g.Values).Where(v => v.Enabled).Select(v => v.SensorId);
 
     private bool BaseVisible => _s.Mode == OverlayMode.Always || (_s.Mode == OverlayMode.Auto && _gameActive);
 
@@ -139,7 +152,7 @@ public sealed class Controller : IDisposable
     private void CycleMode()
     {
         SetMode(_s.Mode switch { OverlayMode.Auto => OverlayMode.Always, OverlayMode.Always => OverlayMode.Off, _ => OverlayMode.Auto });
-        ShowBalloon("SlimMeter", "Mode: " + ModeText(_s.Mode));
+        ShowBalloon("FrameTrack", "Mode: " + ModeText(_s.Mode));
     }
 
     public void SetMode(OverlayMode mode)
@@ -164,14 +177,20 @@ public sealed class Controller : IDisposable
     }
 
     /// <summary>Settings window open: keep the overlay visible so changes can be seen.</summary>
-    public void SetPreview(bool on) { _preview = on; UpdateVisibility(); }
+    public void SetPreview(bool on)
+    {
+        _preview = on;
+        if (_sensors != null) _sensors.UpdateAll = on; // the settings sensor list needs every reading
+        UpdateVisibility();
+    }
 
     /// <summary>Apply settings edited in the settings window.</summary>
     public void ApplySettings(AppSettings s, bool save)
     {
         _s = s;
         _overlay?.Rebuild(_s);
-        _client?.SetPollingRate(_s.PollingRateMs);
+        _sensors?.SetPollingRate(_s.PollingRateMs);
+        _sensors?.SetWantedIds(WantedIds());
         if (save)
         {
             _s.Save();
@@ -195,25 +214,25 @@ public sealed class Controller : IDisposable
 
     private void ApplyStartup()
     {
-        // SlimMeter runs as admin, and Windows skips admin apps in the Run key, so startup uses a scheduled
+        // FrameTrack runs as admin, and Windows skips admin apps in the Run key, so startup uses a scheduled
         // task with highest privileges instead (which also avoids an admin prompt at every logon).
         try
         {
             using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
-                if (key?.GetValue("SlimMeter") != null) key.DeleteValue("SlimMeter", false);
+                if (key?.GetValue("FrameTrack") != null) key.DeleteValue("FrameTrack", false);
 
-            var exists = RunSchtasks("/Query /TN \"SlimMeter\"") == 0;
+            var exists = RunSchtasks("/Query /TN \"FrameTrack\"") == 0;
             if (_s.StartWithWindows && Environment.ProcessPath is { } path)
             {
-                var xmlPath = Path.Combine(Path.GetTempPath(), "SlimMeter-task.xml");
+                var xmlPath = Path.Combine(Path.GetTempPath(), "FrameTrack-task.xml");
                 File.WriteAllText(xmlPath, StartupTaskXml(path), System.Text.Encoding.Unicode);
-                var code = RunSchtasks($"/Create /TN \"SlimMeter\" /XML \"{xmlPath}\" /F");
+                var code = RunSchtasks($"/Create /TN \"FrameTrack\" /XML \"{xmlPath}\" /F");
                 File.Delete(xmlPath);
                 if (code != 0) Log.Write("Creating startup task failed, exit code " + code);
             }
             else if (exists)
             {
-                RunSchtasks("/Delete /TN \"SlimMeter\" /F");
+                RunSchtasks("/Delete /TN \"FrameTrack\" /F");
             }
         }
         catch (Exception ex) { Log.Write("Startup registration failed: " + ex.Message); }
@@ -267,7 +286,7 @@ public sealed class Controller : IDisposable
 
     private void CreateTray()
     {
-        _tray = new Forms.NotifyIcon { Icon = MakeIcon(), Visible = true, Text = "SlimMeter" };
+        _tray = new Forms.NotifyIcon { Icon = MakeIcon(), Visible = true, Text = "FrameTrack" };
         _tray.DoubleClick += (_, _) => OpenSettings();
         RefreshTrayMenu();
     }
@@ -292,8 +311,6 @@ public sealed class Controller : IDisposable
         menu.Items.Add(new Forms.ToolStripMenuItem(_overlay?.EditMode == true ? "Lock position" : "Move / resize overlay", null,
             (_, _) => SetEditMode(!(_overlay?.EditMode ?? false))));
         menu.Items.Add(new Forms.ToolStripMenuItem("Settings…", null, (_, _) => OpenSettings()));
-        if (_client != null && !_client.IsConnected)
-            menu.Items.Add(new Forms.ToolStripMenuItem("Start sensor helper", null, (_, _) => _client.RetryLaunch(_s.HelperPath)));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem("Exit", null, (_, _) => _app.Shutdown()));
         var old = _tray.ContextMenuStrip;
@@ -304,7 +321,7 @@ public sealed class Controller : IDisposable
     private void UpdateTrayText(string status)
     {
         if (_tray == null) return;
-        var text = "SlimMeter – " + status;
+        var text = "FrameTrack – " + status;
         _tray.Text = text.Length > 63 ? text[..63] : text;
         RefreshTrayMenu();
     }
@@ -352,7 +369,8 @@ public sealed class Controller : IDisposable
     {
         _detectTimer.Stop();
         _hotkeys?.Dispose();
-        _client?.Dispose();
+        _sensors?.Dispose();
+        _presentMon?.Dispose();
         if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
     }
 }

@@ -4,7 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace SlimMeter;
+namespace FrameTrack;
 
 public enum OverlayMode { Auto, Always, Off }
 public enum Anchor { TopLeft, TopCenter, TopRight, BottomLeft, BottomCenter, BottomRight, Custom }
@@ -14,7 +14,7 @@ public enum LayoutDirection { Horizontal, Vertical }
 public class MetricValue
 {
     public bool Enabled { get; set; } = true;
-    /// <summary>LibreHardwareMonitor sensor identifier, or the special id "fps".</summary>
+    /// <summary>A LibreHardwareMonitor sensor id (e.g. /amdcpu/0/load/0), an auto: id, or fps / fps-1low / frametime.</summary>
     public string SensorId { get; set; } = "";
     public string Unit { get; set; } = "";
     public int Decimals { get; set; } = 0;
@@ -44,7 +44,8 @@ public class AppSettings
     public bool LockPosition { get; set; } = true;
     public int PollingRateMs { get; set; } = 250;
     public bool StartWithWindows { get; set; } = false;
-    public string HelperPath { get; set; } = "";
+    /// <summary>Path to PresentMon.exe; blank uses the copy next to FrameTrack.exe.</summary>
+    public string PresentMonPath { get; set; } = "";
 
     // Hotkeys
     public string HotkeyToggleOverlay { get; set; } = "Ctrl+Alt+F10";
@@ -98,7 +99,7 @@ public class AppSettings
         "mpv.exe", "mpc-hc64.exe", "PotPlayerMini64.exe", "Video.UI.exe", "Microsoft.Media.Player.exe",
         "obs64.exe", "ApplicationFrameHost.exe", "SearchHost.exe", "StartMenuExperienceHost.exe",
         "ShellExperienceHost.exe", "LockApp.exe", "Spotify.exe", "Claude.exe", "Notepad.exe", "Taskmgr.exe",
-        "SlimMeter.exe", "cleanmeter.exe", "dwm.exe"
+        "FrameTrack.exe", "cleanmeter.exe", "dwm.exe"
     };
 
     public List<MetricGroup> Groups { get; set; } = DefaultGroups();
@@ -108,15 +109,19 @@ public class AppSettings
         new MetricGroup
         {
             Label = "FPS",
-            Values = { new MetricValue { SensorId = "fps", MinChars = 3 } }
+            Values =
+            {
+                new MetricValue { SensorId = "fps", MinChars = 3 },
+                new MetricValue { SensorId = "fps-1low", MinChars = 3, Enabled = false },
+            }
         },
         new MetricGroup
         {
             Label = "CPU",
             Values =
             {
-                new MetricValue { SensorId = "/amdcpu/0/load/0", Unit = "%", Warn = 80, Critical = 95 },
-                new MetricValue { SensorId = "/amdcpu/0/temperature/2", Unit = "°", Warn = 80, Critical = 90 },
+                new MetricValue { SensorId = "auto:cpu-load", Unit = "%", Warn = 80, Critical = 95 },
+                new MetricValue { SensorId = "auto:cpu-temp", Unit = "\u00b0", Warn = 80, Critical = 90 },
             }
         },
         new MetricGroup
@@ -124,25 +129,25 @@ public class AppSettings
             Label = "GPU",
             Values =
             {
-                new MetricValue { SensorId = "/gpu-nvidia/0/load/0", Unit = "%", Warn = 95, Critical = 101 },
-                new MetricValue { SensorId = "/gpu-nvidia/0/temperature/0", Unit = "°", Warn = 80, Critical = 88 },
+                new MetricValue { SensorId = "auto:gpu-load", Unit = "%", Warn = 95, Critical = 101 },
+                new MetricValue { SensorId = "auto:gpu-temp", Unit = "\u00b0", Warn = 80, Critical = 88 },
             }
         },
         new MetricGroup
         {
             Label = "VRAM",
-            Values = { new MetricValue { SensorId = "/gpu-nvidia/0/smalldata/1", Unit = "G", Decimals = 1, Divisor = 1024, MinChars = 3 } }
+            Values = { new MetricValue { SensorId = "auto:vram-used", Unit = "G", Decimals = 1, Divisor = 1024, MinChars = 3 } }
         },
         new MetricGroup
         {
             Label = "RAM",
-            Values = { new MetricValue { SensorId = "/ram/load/0", Unit = "%", Warn = 85, Critical = 95 } }
+            Values = { new MetricValue { SensorId = "auto:ram-load", Unit = "%", Warn = 85, Critical = 95 } }
         },
     };
 
     // ---- persistence ----
 
-    public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SlimMeter");
+    public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FrameTrack");
     public static string FilePath => Path.Combine(Folder, "settings.json");
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -169,7 +174,6 @@ public class AppSettings
             try { File.Copy(FilePath, FilePath + ".broken", true); } catch { }
         }
         var fresh = new AppSettings();
-        fresh.ImportFromCleanMeter();
         fresh.Save();
         return fresh;
     }
@@ -189,38 +193,6 @@ public class AppSettings
     public AppSettings Clone() =>
         JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, JsonOptions), JsonOptions)!;
 
-    /// <summary>On first run, pick up the sensor ids CleanMeter already chose for this PC.</summary>
-    private void ImportFromCleanMeter()
-    {
-        try
-        {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "com.cleanmeter.desktop", "settings.json");
-            if (!File.Exists(path)) return;
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            if (!doc.RootElement.TryGetProperty("sensors", out var sensors)) return;
-
-            string? Id(string key) =>
-                sensors.TryGetProperty(key, out var e) && e.TryGetProperty("customReadingId", out var id) &&
-                id.GetString() is { Length: > 0 } s ? s : null;
-
-            void Set(string label, int index, string key)
-            {
-                var id = Id(key);
-                if (id == null) return;
-                var g = Groups.Find(x => x.Label == label);
-                if (g != null && index < g.Values.Count) g.Values[index].SensorId = id;
-            }
-
-            Set("CPU", 0, "cpuUsage");
-            Set("CPU", 1, "cpuTemp");
-            Set("GPU", 0, "gpuUsage");
-            Set("GPU", 1, "gpuTemp");
-            Set("VRAM", 0, "totalVramUsed");
-            Set("RAM", 0, "ramUsage");
-        }
-        catch (Exception ex) { Log.Write("CleanMeter import skipped: " + ex.Message); }
-    }
 }
 
 public static class Log
