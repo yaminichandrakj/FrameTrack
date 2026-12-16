@@ -81,6 +81,7 @@ public sealed class SettingsWindow : Window
         _preview.Build(S);
         if (_c.Sensors?.Latest is { } latest) _preview.Update(latest);
         ShowTab(_tab);
+        Loaded += (_, _) => Dispatcher.BeginInvoke(() => { Keyboard.ClearFocus(); _scroller.ScrollToTop(); }, System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
     private void OnData(IReadOnlyDictionary<string, SensorInfo> data)
@@ -168,7 +169,7 @@ public sealed class SettingsWindow : Window
         foreach (var name in new[] { "Stats", "Style", "Settings", "About" })
         {
             var rb = new RadioButton { Content = name, GroupName = "tabs", Style = (Style)FindResource("Pill"), IsChecked = name == _tab };
-            rb.Checked += (_, _) => { ShowTab(name); _scroller.ScrollToTop(); };
+            rb.Checked += (_, _) => { ShowTab(name); Dispatcher.BeginInvoke(() => _scroller.ScrollToTop(), System.Windows.Threading.DispatcherPriority.ContextIdle); };
             _tabs.Children.Add(rb);
         }
         header.Children.Add(_tabs);
