@@ -18,7 +18,7 @@ public sealed class OverlayWindow : Window
 {
     private readonly Border _root = new();
     private readonly List<(MetricValue cfg, TextBlock text)> _valueBlocks = new();
-    private readonly Queue<float> _frametimes = new();
+    private readonly Queue<(DateTime at, float ms)> _frametimes = new();
     private AppSettings _s;
     private bool _editMode;
     private IntPtr _hwnd;
@@ -204,9 +204,9 @@ public sealed class OverlayWindow : Window
         // FPS comes from PresentMon's per-frame frametime, so average it over about a second to keep it steady.
         if (data.TryGetValue("/presentmon/frametime", out var ft) && ft.Value > 0)
         {
-            _frametimes.Enqueue(ft.Value);
-            var keep = Math.Max(1, 1000 / Math.Max(33, _s.PollingRateMs));
-            while (_frametimes.Count > keep) _frametimes.Dequeue();
+            var now = DateTime.UtcNow;
+            _frametimes.Enqueue((now, ft.Value));
+            while (_frametimes.Count > 1 && (now - _frametimes.Peek().at).TotalMilliseconds > 1000) _frametimes.Dequeue();
         }
 
         var warn = MakeBrush(_s.WarnColor, 1);
@@ -218,7 +218,7 @@ public sealed class OverlayWindow : Window
             double? raw = null;
             if (cfg.SensorId == "fps")
             {
-                if (_frametimes.Count > 0) raw = 1000.0 / _frametimes.Average();
+                if (_frametimes.Count > 0) raw = 1000.0 / _frametimes.Average(f => f.ms);
             }
             else if (data.TryGetValue(cfg.SensorId, out var sensor))
             {

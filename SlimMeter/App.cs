@@ -234,7 +234,7 @@ public sealed class Controller : IDisposable
         menu.Items.Add(new Forms.ToolStripMenuItem(_overlay?.EditMode == true ? "Lock position" : "Move / resize overlay", null,
             (_, _) => SetEditMode(!(_overlay?.EditMode ?? false))));
         menu.Items.Add(new Forms.ToolStripMenuItem("Settings…", null, (_, _) => OpenSettings()));
-        if (_client != null && _client.Status != "Connected")
+        if (_client != null && !_client.IsConnected)
             menu.Items.Add(new Forms.ToolStripMenuItem("Start sensor helper", null, (_, _) => _client.RetryLaunch(_s.HelperPath)));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem("Exit", null, (_, _) => _app.Shutdown()));

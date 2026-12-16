@@ -34,6 +34,9 @@ public sealed class HardwareMonitorClient : IDisposable
     public event Action<string>? StatusChanged;
 
     public string Status { get; private set; } = "Starting";
+    public bool IsConnected => Status.StartsWith("Connected");
+    /// <summary>True when connected without write access (SlimMeter not running as admin).</summary>
+    public bool ReadOnly { get; private set; }
     public IReadOnlyDictionary<string, SensorInfo> Latest { get; private set; } = new Dictionary<string, SensorInfo>();
 
     public HardwareMonitorClient(int pollingRateMs) => _pollingRate = (short)Math.Clamp(pollingRateMs, 33, 5000);
@@ -88,10 +91,23 @@ public sealed class HardwareMonitorClient : IDisposable
                     else SetStatus("Sensor helper not running");
                 }
 
-                var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-                await pipe.ConnectAsync(3000, token);
+                NamedPipeClientStream pipe;
+                try
+                {
+                    pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                    await pipe.ConnectAsync(3000, token);
+                    ReadOnly = false;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // The helper runs as admin, so a non-admin client may only read. Readings still flow;
+                    // only the polling-rate and PresentMon app selection commands are unavailable.
+                    pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.In, PipeOptions.Asynchronous);
+                    await pipe.ConnectAsync(3000, token);
+                    ReadOnly = true;
+                }
                 _pipe = pipe;
-                SetStatus("Connected");
+                SetStatus(ReadOnly ? "Connected (read-only)" : "Connected");
                 Send(CmdSelectPollingRate, BitConverter.GetBytes(_pollingRate));
                 SendSelectedApp();
                 await ReadLoopAsync(pipe, token);
@@ -181,7 +197,7 @@ public sealed class HardwareMonitorClient : IDisposable
     private void Send(short command, byte[] payload)
     {
         var pipe = _pipe;
-        if (pipe == null || !pipe.IsConnected) return;
+        if (pipe == null || !pipe.IsConnected || ReadOnly) return;
         var packet = new byte[2 + payload.Length];
         BitConverter.GetBytes(command).CopyTo(packet, 0);
         payload.CopyTo(packet, 2);
