@@ -15,9 +15,15 @@ A compact, game-aware FPS and hardware overlay for Windows.
 
 ## Install
 
-1. Install the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (x64) if you don't have it.
-2. For CPU temperatures, install the [PawnIO](https://pawnio.eu/) driver, which LibreHardwareMonitor uses.
-3. Download `FrameTrack-win-x64.zip` from [Releases](../../releases), extract it anywhere and run `FrameTrack.exe`.
+Download **`FrameTrack-Setup-x.y.z.exe`** from [Releases](../../releases) and run it. The installer:
+
+- installs FrameTrack to Program Files and adds a Start menu shortcut (desktop shortcut optional)
+- installs the .NET 8 Desktop Runtime if it's missing
+- optionally installs the [PawnIO](https://pawnio.eu/) driver, which is needed for CPU temperatures
+- can set FrameTrack to start when you sign in
+
+Uninstall it from Windows Settings → Apps. A portable zip (`FrameTrack-win-x64.zip`) is also on each release; it needs
+the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and PawnIO installed yourself.
 
 FrameTrack runs as administrator, because hardware sensors and PresentMon both need it. Turn on
 **Settings → Behaviour → Start with Windows** to start it at logon without an admin prompt (it uses a scheduled task).

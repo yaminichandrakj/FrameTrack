@@ -16,8 +16,20 @@ namespace FrameTrack;
 public static class Program
 {
     [STAThread]
-    public static void Main()
+    public static void Main(string[] args)
     {
+        // Used by the installer: FrameTrack.exe --set-startup=1 (or 0) sets "Start with Windows" and exits.
+        var startupArg = args.FirstOrDefault(a => a.StartsWith("--set-startup=", StringComparison.OrdinalIgnoreCase));
+        if (startupArg != null)
+        {
+            var enable = startupArg.EndsWith("=1");
+            var settings = AppSettings.Load();
+            settings.StartWithWindows = enable;
+            settings.Save();
+            Controller.ApplyStartup(enable);
+            return;
+        }
+
         using var mutex = new Mutex(true, "FrameTrack.SingleInstance", out var isNew);
         if (!isNew)
         {
@@ -212,7 +224,9 @@ public sealed class Controller : IDisposable
         _hotkeys.Register(_s.HotkeyEditPosition, () => SetEditMode(!(_overlay?.EditMode ?? false)));
     }
 
-    private void ApplyStartup()
+    private void ApplyStartup() => ApplyStartup(_s.StartWithWindows);
+
+    public static void ApplyStartup(bool enable)
     {
         // FrameTrack runs as admin, and Windows skips admin apps in the Run key, so startup uses a scheduled
         // task with highest privileges instead (which also avoids an admin prompt at every logon).
@@ -222,7 +236,7 @@ public sealed class Controller : IDisposable
                 if (key?.GetValue("FrameTrack") != null) key.DeleteValue("FrameTrack", false);
 
             var exists = RunSchtasks("/Query /TN \"FrameTrack\"") == 0;
-            if (_s.StartWithWindows && Environment.ProcessPath is { } path)
+            if (enable && Environment.ProcessPath is { } path)
             {
                 var xmlPath = Path.Combine(Path.GetTempPath(), "FrameTrack-task.xml");
                 File.WriteAllText(xmlPath, StartupTaskXml(path), System.Text.Encoding.Unicode);
