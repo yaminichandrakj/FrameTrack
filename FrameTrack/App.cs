@@ -112,6 +112,8 @@ public sealed class Controller : IDisposable
         _overlay.EditModeExitRequested += () => SetEditMode(false);
 
         _presentMon = new PresentMonService { IsIgnored = IsIgnoredExe, ForcedApp = _s.FpsApp };
+        var pm = _presentMon;
+        OverlayView.FrameSource = n => pm.RecentFrames(n);
         if (!_previewOnly) _presentMon.Start(_s.PresentMonPath);
         _sensors = new SensorService(_presentMon, _s.PollingRateMs);
         _sensors.SetWantedIds(WantedIds());
@@ -258,6 +260,14 @@ public sealed class Controller : IDisposable
         RefreshTrayMenu();
         _settingsWindow?.SyncFromSettings();
         UpdateVisibility();
+    }
+
+    /// <summary>Custom placement: keep the overlay where it is and unlock it for dragging.</summary>
+    public void UseCustomPosition()
+    {
+        _overlay?.MakeCustomHere();
+        _s.Save();
+        if (!IsEditing) SetEditMode(true);
     }
 
     public void SetEditMode(bool on)

@@ -162,23 +162,7 @@ public sealed class PresentMonService : IDisposable
             foreach (var dead in _frames.Where(kv => kv.Value.Samples.Count == 0 || now - kv.Value.Samples.Last().at > LongWindow).Select(kv => kv.Key).ToList())
                 _frames.Remove(dead);
 
-            ProcessFrames? pick = null;
-            if (!string.IsNullOrWhiteSpace(ForcedApp))
-            {
-                pick = _frames.Values
-                    .Where(f => string.Equals(f.App, ForcedApp.Trim(), StringComparison.OrdinalIgnoreCase) && now - f.Samples.Last().at < ShortWindow)
-                    .OrderByDescending(f => f.Samples.Count)
-                    .FirstOrDefault();
-                if (pick == null) return default;
-            }
-            if (pick == null && TargetPid != 0 && _frames.TryGetValue(TargetPid, out var target) && now - target.Samples.Last().at < ShortWindow)
-                pick = target;
-
-            pick ??= _frames.Values
-                .Where(f => now - f.Samples.Last().at < ShortWindow && !(IsIgnored?.Invoke(f.App) ?? false))
-                .OrderByDescending(f => f.Samples.Count(s => now - s.at < ShortWindow))
-                .FirstOrDefault();
-
+            var pick = Pick(now);
             if (pick == null) return default;
 
             var recent = pick.Samples.Where(s => now - s.at < ShortWindow).Select(s => s.ms).ToList();
@@ -190,6 +174,35 @@ public sealed class PresentMonService : IDisposable
             double Percentile(double p) => all[Math.Clamp((int)Math.Ceiling(all.Count * p) - 1, 0, all.Count - 1)];
 
             return new FrameStats(true, pick.App, 1000.0 / avg, 1000.0 / Percentile(0.99), 1000.0 / Percentile(0.999), avg);
+        }
+    }
+
+    /// <summary>The process FPS is reported for. Call inside the lock.</summary>
+    private ProcessFrames? Pick(DateTime now)
+    {
+        if (!string.IsNullOrWhiteSpace(ForcedApp))
+            return _frames.Values
+                .Where(f => f.Samples.Count > 0 && string.Equals(f.App, ForcedApp.Trim(), StringComparison.OrdinalIgnoreCase) && now - f.Samples.Last().at < ShortWindow)
+                .OrderByDescending(f => f.Samples.Count)
+                .FirstOrDefault();
+        if (TargetPid != 0 && _frames.TryGetValue(TargetPid, out var target) && target.Samples.Count > 0 && now - target.Samples.Last().at < ShortWindow)
+            return target;
+        return _frames.Values
+            .Where(f => f.Samples.Count > 0 && now - f.Samples.Last().at < ShortWindow && !(IsIgnored?.Invoke(f.App) ?? false))
+            .OrderByDescending(f => f.Samples.Count(s => now - s.at < ShortWindow))
+            .FirstOrDefault();
+    }
+
+    /// <summary>The last <paramref name="count"/> individual frame times (ms) of the measured app, oldest first, for the graph.</summary>
+    public double[] RecentFrames(int count)
+    {
+        var now = DateTime.UtcNow;
+        lock (_gate)
+        {
+            var pick = Pick(now);
+            if (pick == null) return Array.Empty<double>();
+            var skip = Math.Max(0, pick.Samples.Count - count);
+            return pick.Samples.Skip(skip).Select(s => s.ms).ToArray();
         }
     }
 

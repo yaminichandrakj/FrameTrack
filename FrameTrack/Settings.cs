@@ -76,8 +76,13 @@ public class AppSettings
     // Placement
     public Anchor Anchor { get; set; } = Anchor.TopLeft;
     public int MonitorIndex { get; set; } = 0;
-    public double MarginX { get; set; } = 8;
-    public double MarginY { get; set; } = 8;
+    /// <summary>Gap from the screen edge for the preset positions (0 = flush against the edge).</summary>
+    public double MarginX { get; set; } = 0;
+    public double MarginY { get; set; } = 0;
+    /// <summary>Custom position: which side of the monitor it is attached to (0 left/top, 1 centre, 2 right/bottom)
+    /// and the distance from that side, so it stays put when the numbers change width.</summary>
+    public int CustomAlignX { get; set; }
+    public int CustomAlignY { get; set; }
     public double CustomX { get; set; } = 100;
     public double CustomY { get; set; } = 100;
 
@@ -224,7 +229,7 @@ public class AppSettings
             Log.Write("Failed to load settings: " + ex.Message);
             try { File.Copy(FilePath, FilePath + ".broken", true); } catch { }
         }
-        var fresh = new AppSettings { SettingsVersion = 2 };
+        var fresh = new AppSettings { SettingsVersion = 3 };
         fresh.Save();
         return fresh;
     }
@@ -232,7 +237,16 @@ public class AppSettings
     /// <summary>Bring settings saved by an older version up to date without losing the user's choices.</summary>
     private void Migrate()
     {
-        if (SettingsVersion >= 2) return;
+        if (SettingsVersion >= 3) return;
+        if (SettingsVersion < 2) MigrateTo2();
+        // v3: presets sit flush against the screen edge unless the user picked another gap.
+        if (MarginX == 8 && MarginY == 8) MarginX = MarginY = 0;
+        SettingsVersion = 3;
+        Save();
+    }
+
+    private void MigrateTo2()
+    {
         var defaults = DefaultGroups();
         foreach (var g in Groups)
         {
@@ -261,8 +275,6 @@ public class AppSettings
                 existing.Values.Add(dv);
             }
         }
-        SettingsVersion = 2;
-        Save();
     }
 
     public void Save()

@@ -8,6 +8,7 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace FrameTrack;
 
@@ -29,8 +30,20 @@ public sealed class OverlayView : ContentControl
 
     private readonly List<Cell> _cells = new();
     private readonly List<Polyline> _graphs = new();
-    private readonly Queue<double> _frametimes = new();
-    private const int GraphPoints = 40;
+    private const int GraphFrames = 120;
+    private readonly DispatcherTimer _graphTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+
+    /// <summary>Supplies the latest individual frame times (ms) for the frame time graph.</summary>
+    public static Func<int, double[]>? FrameSource { get; set; }
+
+    /// <summary>Screen edges the overlay sits against; corners on those edges are drawn square.</summary>
+    public (bool left, bool top, bool right, bool bottom) FlushEdges { get; set; }
+
+    private CornerRadius Corners(double r) => new(
+        FlushEdges.left || FlushEdges.top ? 0 : r,
+        FlushEdges.right || FlushEdges.top ? 0 : r,
+        FlushEdges.right || FlushEdges.bottom ? 0 : r,
+        FlushEdges.left || FlushEdges.bottom ? 0 : r);
     private double _graphWidth, _graphHeight;
     private AppSettings _s = new();
     private IReadOnlyDictionary<string, SensorInfo>? _last;
@@ -41,6 +54,7 @@ public sealed class OverlayView : ContentControl
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+        _graphTimer.Tick += (_, _) => DrawGraph();
     }
 
     // ---------- building ----------
@@ -193,23 +207,26 @@ public sealed class OverlayView : ContentControl
             {
                 var graph = new Polyline
                 {
-                    Stroke = MakeBrush(s.ValueColor, 0.85),
-                    StrokeThickness = 1,
+                    Stroke = MakeBrush(s.ValueColor, 0.9),
+                    StrokeThickness = 1.2,
                     StrokeLineJoin = PenLineJoin.Round,
+                    // Fade the oldest frames on the left; the newest (right) stay sharp.
+                    OpacityMask = new LinearGradientBrush(
+                        new GradientStopCollection { new GradientStop(Colors.Transparent, 0), new GradientStop(Colors.Black, 0.25) }, 0),
+                };
+                var box = new Grid
+                {
                     Width = _graphWidth,
                     Height = _graphHeight,
                     Margin = new Thickness(s.ValueSpacing, Math.Max(0, (lineHeight - _graphHeight) / 2), 0, 0),
                     VerticalAlignment = VerticalAlignment.Top,
-                    // Fade the ends so the line doesn't start and stop abruptly.
-                    OpacityMask = new LinearGradientBrush(
-                        new GradientStopCollection
-                        {
-                            new GradientStop(Colors.Transparent, 0), new GradientStop(Colors.Black, 0.2),
-                            new GradientStop(Colors.Black, 0.8), new GradientStop(Colors.Transparent, 1),
-                        }, 0),
+                    ClipToBounds = true,
                 };
+                // Faint baseline, so the graph's place is visible before any frames arrive.
+                box.Children.Add(new Border { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Background = MakeBrush(s.LabelColor, 0.3) });
+                box.Children.Add(graph);
                 _graphs.Add(graph);
-                row.Children.Add(graph);
+                row.Children.Add(box);
             }
 
             if (pills)
@@ -218,7 +235,7 @@ public sealed class OverlayView : ContentControl
                 {
                     Child = row,
                     Background = MakeBrush(s.BackgroundColor, s.BackgroundOpacity),
-                    CornerRadius = new CornerRadius(s.CornerRadius),
+                    CornerRadius = Corners(s.CornerRadius),
                     Padding = new Thickness(s.PaddingX, s.PaddingY, s.PaddingX, s.PaddingY),
                     HorizontalAlignment = HorizontalAlignment.Left,
                 });
@@ -239,7 +256,7 @@ public sealed class OverlayView : ContentControl
         if (!pills)
         {
             root.Background = MakeBrush(s.BackgroundColor, s.BackgroundOpacity);
-            root.CornerRadius = new CornerRadius(s.CornerRadius);
+            root.CornerRadius = Corners(s.CornerRadius);
             root.Padding = new Thickness(s.PaddingX, s.PaddingY, s.PaddingX, s.PaddingY);
         }
         root.LayoutTransform = Math.Abs(s.Scale - 1) < 0.001 ? Transform.Identity : new ScaleTransform(s.Scale, s.Scale);
@@ -247,6 +264,31 @@ public sealed class OverlayView : ContentControl
         Opacity = Math.Clamp(s.OverlayOpacity, 0.1, 1);
 
         if (_last != null) Update(_last);
+        if (_graphs.Count > 0) { _graphTimer.Start(); DrawGraph(); } else _graphTimer.Stop();
+    }
+
+    // ---------- frame time graph: one point per real frame, like RTSS ----------
+
+    private void DrawGraph()
+    {
+        if (_graphs.Count == 0 || !IsVisible) return;
+        var frames = FrameSource?.Invoke(GraphFrames) ?? Array.Empty<double>();
+        var points = new PointCollection();
+        if (frames.Length >= 2)
+        {
+            // Scale to the worst frame, but never tighter than 2x the median so normal jitter stays a calm line.
+            var sorted = frames.OrderBy(x => x).ToArray();
+            var top = Math.Max(Math.Max(sorted[^1], sorted[sorted.Length / 2] * 2), 1);
+            var step = _graphWidth / (GraphFrames - 1);
+            var x = _graphWidth - (frames.Length - 1) * step;
+            foreach (var ms in frames)
+            {
+                points.Add(new Point(x, Math.Round(_graphHeight - Math.Min(ms, top) / top * (_graphHeight - 1) - 0.5, 1)));
+                x += step;
+            }
+        }
+        points.Freeze();
+        foreach (var g in _graphs) g.Points = points;
     }
 
     private static double Measure(string text, FontFamily font, double size, int weight)
@@ -312,21 +354,6 @@ public sealed class OverlayView : ContentControl
                 level == 2 ? crit : level == 1 ? warn : hasThresholds ? good : normal);
         }
 
-        if (_graphs.Count > 0 && data.TryGetValue(SensorService.Frametime, out var ft) && !float.IsNaN(ft.Value))
-        {
-            _frametimes.Enqueue(ft.Value);
-            while (_frametimes.Count > GraphPoints) _frametimes.Dequeue();
-            var max = Math.Max(1, _frametimes.Max() * 1.15);
-            var points = new PointCollection();
-            var i = GraphPoints - _frametimes.Count;
-            foreach (var ms in _frametimes)
-            {
-                points.Add(new Point(i * _graphWidth / (GraphPoints - 1), _graphHeight - ms / max * _graphHeight));
-                i++;
-            }
-            points.Freeze();
-            foreach (var g in _graphs) g.Points = points;
-        }
     }
 
     private static void SetIndicator(Cell c, double fraction, Brush brush)

@@ -409,7 +409,7 @@ public sealed class SettingsWindow : Window
         _page.Children.Add(Card("Look", look));
 
         var pos = new StackPanel();
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 12) };
+        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 0) };
         foreach (var (a, text) in new[]
         {
             (Anchor.TopLeft, "Top left"), (Anchor.TopCenter, "Top middle"), (Anchor.TopRight, "Top right"),
@@ -418,25 +418,44 @@ public sealed class SettingsWindow : Window
         {
             var anchor = a;
             var rb = new RadioButton { Content = text, GroupName = "anchor", Style = (Style)FindResource("Pill"), IsChecked = S.Anchor == anchor, Margin = new Thickness(0, 0, 8, 8) };
-            rb.Checked += (_, _) => { S.Anchor = anchor; Apply(); };
+            rb.Checked += (_, _) => { S.Anchor = anchor; Rebuild(); };
             grid.Children.Add(rb);
         }
         pos.Children.Add(grid);
-        var drag = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
-        drag.Children.Add(Btn(_c.IsEditing ? "Lock position" : "Unlock to drag and resize", () => { _c.SetEditMode(!_c.IsEditing); Rebuild(); }, _c.IsEditing ? "PrimaryButton" : null));
-        drag.Children.Add(new TextBlock
+        var custom = new RadioButton
         {
-            Text = S.Anchor == Anchor.Custom ? "Using a custom position." : "Drag the overlay, scroll to resize, Shift+scroll for background.",
-            Foreground = Res("TextMuted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0), TextWrapping = TextWrapping.Wrap,
-        });
-        pos.Children.Add(drag);
+            Content = "Custom \u2014 drag it anywhere", GroupName = "anchor", Style = (Style)FindResource("Pill"),
+            IsChecked = S.Anchor == Anchor.Custom, Margin = new Thickness(0, 0, 8, 14),
+        };
+        custom.Checked += (_, _) => { _c.UseCustomPosition(); Rebuild(); };
+        pos.Children.Add(custom);
+
+        pos.Children.Add(Switch("Lock position",
+            _c.IsEditing
+                ? "Unlocked: drag the overlay anywhere. It snaps to screen edges and centre lines (hold Alt to place freely). Arrow keys nudge it, Shift+arrows by 10 px, scroll resizes, Shift+scroll changes the background. Press Enter or double-click it to lock."
+                : "Locked: clicks go through to your game. Turn this off to drag the overlay.",
+            () => !_c.IsEditing, v => { _c.SetEditMode(!v); Rebuild(); }));
+
         var screens = System.Windows.Forms.Screen.AllScreens;
-        var monitors = screens.Select((s, i) => $"Display {i + 1}  ({s.Bounds.Width}×{s.Bounds.Height}){(s.Primary ? "  primary" : "")}").ToArray();
+        var monitors = screens.Select((s, i) => $"Display {i + 1}  ({s.Bounds.Width}\u00d7{s.Bounds.Height}){(s.Primary ? "  primary" : "")}").ToArray();
         var monitor = new ComboBox { ItemsSource = monitors, SelectedIndex = Math.Clamp(S.MonitorIndex, 0, Math.Max(0, monitors.Length - 1)), Width = 280, HorizontalAlignment = HorizontalAlignment.Left };
         monitor.SelectionChanged += (_, _) => { if (monitor.SelectedIndex >= 0) { S.MonitorIndex = monitor.SelectedIndex; Apply(); } };
         pos.Children.Add(Row("Monitor", monitor));
-        pos.Children.Add(SliderRow("Distance from side", -200, 600, 1, () => S.MarginX, v => S.MarginX = v, "0"));
-        pos.Children.Add(SliderRow("Distance from top/bottom", 0, 600, 1, () => S.MarginY, v => S.MarginY = v, "0"));
+
+        if (S.Anchor == Anchor.Custom)
+        {
+            string SideX(int a) => a switch { 1 => "centre", 2 => "right edge", _ => "left edge" };
+            string SideY(int a) => a switch { 1 => "middle", 2 => "bottom edge", _ => "top edge" };
+            pos.Children.Add(SliderRow("Distance from " + SideX(S.CustomAlignX), S.CustomAlignX == 1 ? -1500 : 0, 1500, 1, () => S.CustomX, v => S.CustomX = v, "0' px'"));
+            pos.Children.Add(SliderRow("Distance from " + SideY(S.CustomAlignY), S.CustomAlignY == 1 ? -1000 : 0, 1000, 1, () => S.CustomY, v => S.CustomY = v, "0' px'"));
+        }
+        else
+        {
+            var centred = S.Anchor is Anchor.TopCenter or Anchor.BottomCenter;
+            pos.Children.Add(SliderRow(centred ? "Shift sideways" : "Gap from the side", centred ? -600 : 0, 600, 1, () => S.MarginX, v => S.MarginX = v, "0' px'"));
+            pos.Children.Add(SliderRow(S.Anchor is Anchor.BottomLeft or Anchor.BottomCenter or Anchor.BottomRight ? "Gap from the bottom" : "Gap from the top", 0, 600, 1, () => S.MarginY, v => S.MarginY = v, "0' px'"));
+            pos.Children.Add(Note("0 px sits flush against the screen edge; corners touching the edge are drawn square."));
+        }
         _page.Children.Add(Card("Position", pos));
 
         var size = new StackPanel();
