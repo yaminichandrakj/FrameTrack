@@ -99,7 +99,7 @@ public class AppSettings
         "mpv.exe", "mpc-hc64.exe", "PotPlayerMini64.exe", "Video.UI.exe", "Microsoft.Media.Player.exe",
         "obs64.exe", "ApplicationFrameHost.exe", "SearchHost.exe", "StartMenuExperienceHost.exe",
         "ShellExperienceHost.exe", "LockApp.exe", "Spotify.exe", "Claude.exe", "Notepad.exe", "Taskmgr.exe",
-        "FrameTrack.exe", "cleanmeter.exe", "dwm.exe"
+        "FrameTrack.exe", "dwm.exe"
     };
 
     public List<MetricGroup> Groups { get; set; } = DefaultGroups();
@@ -205,7 +205,7 @@ public static class Log
             lock (Gate)
             {
                 Directory.CreateDirectory(AppSettings.Folder);
-                var path = Path.Combine(AppSettings.Folder, "slimmeter.log");
+                var path = Path.Combine(AppSettings.Folder, "frametrack.log");
                 if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024) File.Delete(path);
                 File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
             }
