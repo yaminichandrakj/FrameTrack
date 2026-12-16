@@ -14,6 +14,8 @@ A compact, game-aware FPS and hardware overlay for Windows. It uses the sensor h
 
 - Windows 10/11 with the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
 - CleanMeter installed, for `HardwareMonitor.exe`. SlimMeter starts it with an admin prompt if it isn't already running.
+- SlimMeter runs as admin, like the sensor helper. That lets it tell PresentMon to measure only the game in front.
+  "Start with Windows" uses a scheduled task, so there's no admin prompt at logon.
   Alternatively, put a `HardwareMonitor` folder next to `SlimMeter.exe`, or set its path in settings.
 
 ## Hotkeys (changeable)

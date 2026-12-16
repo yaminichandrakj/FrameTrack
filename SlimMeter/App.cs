@@ -195,14 +195,72 @@ public sealed class Controller : IDisposable
 
     private void ApplyStartup()
     {
+        // SlimMeter runs as admin, and Windows skips admin apps in the Run key, so startup uses a scheduled
+        // task with highest privileges instead (which also avoids an admin prompt at every logon).
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-            if (key == null) return;
-            if (_s.StartWithWindows && Environment.ProcessPath is { } path) key.SetValue("SlimMeter", $"\"{path}\"");
-            else if (key.GetValue("SlimMeter") != null) key.DeleteValue("SlimMeter", false);
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                if (key?.GetValue("SlimMeter") != null) key.DeleteValue("SlimMeter", false);
+
+            var exists = RunSchtasks("/Query /TN \"SlimMeter\"") == 0;
+            if (_s.StartWithWindows && Environment.ProcessPath is { } path)
+            {
+                var xmlPath = Path.Combine(Path.GetTempPath(), "SlimMeter-task.xml");
+                File.WriteAllText(xmlPath, StartupTaskXml(path), System.Text.Encoding.Unicode);
+                var code = RunSchtasks($"/Create /TN \"SlimMeter\" /XML \"{xmlPath}\" /F");
+                File.Delete(xmlPath);
+                if (code != 0) Log.Write("Creating startup task failed, exit code " + code);
+            }
+            else if (exists)
+            {
+                RunSchtasks("/Delete /TN \"SlimMeter\" /F");
+            }
         }
         catch (Exception ex) { Log.Write("Startup registration failed: " + ex.Message); }
+    }
+
+    private static int RunSchtasks(string args)
+    {
+        using var p = Process.Start(new ProcessStartInfo("schtasks.exe", args)
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        })!;
+        p.WaitForExit(10000);
+        return p.HasExited ? p.ExitCode : -1;
+    }
+
+    private static string StartupTaskXml(string exePath)
+    {
+        var user = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+        var esc = System.Security.SecurityElement.Escape;
+        return $"""
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Triggers>
+                <LogonTrigger><Enabled>true</Enabled><UserId>{esc(user)}</UserId><Delay>PT10S</Delay></LogonTrigger>
+              </Triggers>
+              <Principals>
+                <Principal id="Author">
+                  <UserId>{esc(user)}</UserId>
+                  <LogonType>InteractiveToken</LogonType>
+                  <RunLevel>HighestAvailable</RunLevel>
+                </Principal>
+              </Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+                <Priority>7</Priority>
+              </Settings>
+              <Actions Context="Author">
+                <Exec><Command>{esc(exePath)}</Command></Exec>
+              </Actions>
+            </Task>
+            """;
     }
 
     // ---------- tray ----------
