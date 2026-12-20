@@ -18,7 +18,7 @@ namespace FrameTrack;
 /// Settings in the style of CleanMeter: pill tabs, cards, a live preview, and the overlay mode always in the header.
 /// Every change applies live; closing the window saves.
 /// </summary>
-public sealed class SettingsWindow : Window
+public sealed partial class SettingsWindow : Window
 {
     private readonly Controller _c;
     private readonly AppSettings _original;
@@ -645,7 +645,7 @@ public sealed class SettingsWindow : Window
         colours.Children.Add(ColourRow("Good (graph)", () => S.GoodColor, v => S.GoodColor = v));
         colours.Children.Add(ColourRow("Warning", () => S.WarnColor, v => S.WarnColor = v));
         colours.Children.Add(ColourRow("Critical", () => S.CriticalColor, v => S.CriticalColor = v));
-        colours.Children.Add(TextRow("Font family", () => S.FontFamily, v => S.FontFamily = v));
+        colours.Children.Add(FontRow());
         var reset = Btn("Reset look to defaults", ResetLook);
         reset.HorizontalAlignment = HorizontalAlignment.Left;
         reset.Margin = new Thickness(0, 12, 0, 0);
@@ -893,22 +893,6 @@ public sealed class SettingsWindow : Window
         var tb = new TextBox { Text = get() };
         tb.TextChanged += (_, _) => { set(tb.Text); Apply(); };
         return Row(label, tb);
-    }
-
-    private UIElement ColourRow(string label, Func<string> get, Action<string> set)
-    {
-        var swatch = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(6), BorderBrush = Res("LineStrong"), BorderThickness = new Thickness(1), Margin = new Thickness(0, 0, 8, 0) };
-        void Paint(string hex)
-        {
-            try { swatch.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); } catch { }
-        }
-        Paint(get());
-        var tb = new TextBox { Text = get(), Width = 110, FontFamily = new FontFamily("Cascadia Mono, Consolas") };
-        tb.TextChanged += (_, _) => { set(tb.Text); Paint(tb.Text); Apply(); };
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(swatch);
-        row.Children.Add(tb);
-        return Row(label, row);
     }
 
     private UIElement ProcessList(Func<List<string>> get, Action<List<string>> set, double height)
