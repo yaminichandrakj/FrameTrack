@@ -223,38 +223,15 @@ public sealed class SettingsWindow : Window
 
     // ---------- Stats ----------
 
-    private sealed record SensorChoice(string Id, string Display)
-    {
-        public override string ToString() => Display;
-    }
-
-    private static string Fmt(float v) => float.IsNaN(v) ? "n/a" : v.ToString("0.##", CultureInfo.InvariantCulture);
-
-    private List<SensorChoice> SensorChoices()
-    {
-        var list = new List<SensorChoice>
-        {
-            new(SensorService.Fps, "FPS (1 s average)"),
-            new(SensorService.FpsLow, "FPS 1% low (last 10 s)"),
-            new(SensorService.FpsPointOneLow, "FPS 0.1% low (last 10 s)"),
-            new(SensorService.Frametime, "Frame time (ms)"),
-        };
-        var latest = _c.Sensors?.Latest ?? new Dictionary<string, SensorInfo>();
-        foreach (var (id, description) in SensorService.AutoIds)
-            list.Add(new SensorChoice(id, latest.TryGetValue(id, out var a) ? $"{a.Name} = {Fmt(a.Value)}" : description));
-        foreach (var s in latest.Values.Where(x => x.Id.StartsWith('/')).OrderBy(x => x.HardwareName).ThenBy(x => x.Type).ThenBy(x => x.Name))
-            list.Add(new SensorChoice(s.Id, $"{s.HardwareName} · {s.Name} ({s.Type}) = {Fmt(s.Value)}"));
-        return list;
-    }
+    private IReadOnlyDictionary<string, SensorInfo> Latest => _c.Sensors?.Latest ?? new Dictionary<string, SensorInfo>();
 
     private void BuildStats()
     {
-        var choices = SensorChoices();
-        if (!choices.Any(c => c.Id.StartsWith('/')))
+        if (!Latest.Keys.Any(k => k.StartsWith('/')))
             _page.Children.Add(Note("Hardware sensors are still loading (" + (_c.Sensors?.Status ?? "not started") + "). Switch tabs to refresh the list."));
 
         for (var gi = 0; gi < S.Groups.Count; gi++)
-            _page.Children.Add(GroupCard(S.Groups[gi], gi, choices));
+            _page.Children.Add(GroupCard(S.Groups[gi], gi));
 
         var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
         actions.Children.Add(Btn("+ Add stat group", () =>
@@ -268,7 +245,7 @@ public sealed class SettingsWindow : Window
         _page.Children.Add(actions);
     }
 
-    private UIElement GroupCard(MetricGroup g, int index, List<SensorChoice> choices)
+    private UIElement GroupCard(MetricGroup g, int index)
     {
         var body = new StackPanel();
 
@@ -313,7 +290,7 @@ public sealed class SettingsWindow : Window
         }
 
         for (var vi = 0; vi < g.Values.Count; vi++)
-            body.Children.Add(ValueRow(g, g.Values[vi], vi, choices));
+            body.Children.Add(ValueRow(g, g.Values[vi], vi));
 
         var addValue = Ghost("+ Add value", "Add another value to this group", () => { g.Values.Add(new MetricValue { Name = "Value" }); Rebuild(); });
         addValue.HorizontalAlignment = HorizontalAlignment.Left;
@@ -323,7 +300,7 @@ public sealed class SettingsWindow : Window
         return Card(null, body);
     }
 
-    private UIElement ValueRow(MetricGroup g, MetricValue v, int index, List<SensorChoice> choices)
+    private UIElement ValueRow(MetricGroup g, MetricValue v, int index)
     {
         var block = new StackPanel { Margin = new Thickness(30, 4, 0, 4) };
 
@@ -335,13 +312,7 @@ public sealed class SettingsWindow : Window
         var on = new CheckBox { IsChecked = v.Enabled, VerticalAlignment = VerticalAlignment.Center };
         on.Click += (_, _) => { v.Enabled = on.IsChecked == true; Apply(); };
         var name = new TextBlock { Text = string.IsNullOrWhiteSpace(v.Name) ? "Value" : v.Name, Margin = new Thickness(12, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-        var combo = new ComboBox();
-        var items = new List<SensorChoice>(choices);
-        var current = items.FirstOrDefault(c => string.Equals(c.Id, v.SensorId, StringComparison.OrdinalIgnoreCase));
-        if (current == null && !string.IsNullOrEmpty(v.SensorId)) { current = new SensorChoice(v.SensorId, v.SensorId + " (not found)"); items.Insert(0, current); }
-        combo.ItemsSource = items;
-        combo.SelectedItem = current;
-        combo.SelectionChanged += (_, _) => { if (combo.SelectedItem is SensorChoice sc) { v.SensorId = sc.Id; Apply(); } };
+        var combo = SensorPicker(v);
         var expanded = _expanded.Contains(v);
         var details = new WrapPanel { Margin = new Thickness(30, 10, 0, 0), Visibility = expanded ? Visibility.Visible : Visibility.Collapsed };
         var toggle = Ghost(expanded ? "Done" : "Edit", "Unit, thresholds, indicator and format", () => { });
@@ -378,6 +349,192 @@ public sealed class SettingsWindow : Window
         details.Children.Add(remove);
         block.Children.Add(details);
         return block;
+    }
+
+    // ---------- sensor picker: plain names, explanations, grouped; raw sensors behind search ----------
+
+    private FrameworkElement SensorPicker(MetricValue v)
+    {
+        var latest = Latest;
+        latest.TryGetValue(v.SensorId, out var info);
+        var entry = SensorCatalog.Describe(v.SensorId, info);
+
+        var title = new TextBlock { Text = entry.Recommended || info == null ? entry.Title : $"{entry.Title} \u00b7 {SensorCatalog.TypeWord(info)}", TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        var where = new TextBlock
+        {
+            Text = entry.Recommended ? entry.Category : info?.HardwareName ?? "",
+            Foreground = Res("TextSubtle"), FontSize = 12, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var value = new TextBlock { Text = SensorCatalog.FormatValue(info), Foreground = Res("TextMuted"), Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+        var chevron = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse("M0,0 L4.5,4.5 L9,0"), Stroke = Res("TextMuted"), StrokeThickness = 1.6,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var dock = new DockPanel();
+        DockPanel.SetDock(chevron, Dock.Right);
+        DockPanel.SetDock(value, Dock.Right);
+        dock.Children.Add(chevron);
+        dock.Children.Add(value);
+        var left = new StackPanel { Orientation = Orientation.Horizontal };
+        left.Children.Add(title);
+        left.Children.Add(where);
+        dock.Children.Add(left);
+
+        var field = new Border
+        {
+            Background = Res("Field"), BorderBrush = Res("LineStrong"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 7, 12, 7), Child = dock, Cursor = Cursors.Hand, ToolTip = entry.Description, MinHeight = 32,
+        };
+        field.MouseEnter += (_, _) => field.BorderBrush = Res("LineBold");
+        field.MouseLeave += (_, _) => field.BorderBrush = Res("LineStrong");
+
+        var popup = new Popup { PlacementTarget = field, Placement = PlacementMode.Bottom, StaysOpen = false, AllowsTransparency = true, PopupAnimation = PopupAnimation.Fade, VerticalOffset = 4 };
+        field.MouseLeftButtonUp += (_, _) =>
+        {
+            popup.Child = PickerPanel(v, Math.Max(field.ActualWidth, 560), () => popup.IsOpen = false);
+            popup.IsOpen = true;
+        };
+        return field;
+    }
+
+    private UIElement PickerPanel(MetricValue v, double width, Action close)
+    {
+        var latest = Latest;
+        var search = new TextBox { Margin = new Thickness(4, 4, 4, 8) };
+        var hint = new TextBlock { Text = "Search all sensors: temperature, fan, clock, hot spot\u2026", Foreground = Res("TextSubtle"), IsHitTestVisible = false, Margin = new Thickness(15, 0, 0, 4), VerticalAlignment = VerticalAlignment.Center };
+        var searchBox = new Grid();
+        searchBox.Children.Add(search);
+        searchBox.Children.Add(hint);
+        var list = new StackPanel();
+        var scroller = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 440 };
+        var showAll = false;
+
+        var raw = latest.Values.Where(x => x.Id.StartsWith('/')).Select(x => (entry: SensorCatalog.Describe(x.Id, x), info: (SensorInfo?)x)).ToList();
+        var recommended = SensorCatalog.Recommended.Select(e => (entry: e, info: latest.TryGetValue(e.Id, out var i) ? i : null)).ToList();
+
+        void Choose(SensorEntry e)
+        {
+            v.SensorId = e.Id;
+            v.Unit = e.Unit;
+            v.Decimals = e.Decimals;
+            v.Divisor = e.Divisor;
+            v.Format = e.Format;
+            v.IndicatorMax = e.IndicatorMax;
+            if (string.IsNullOrWhiteSpace(v.Name) || v.Name == "Value") v.Name = e.ShortName;
+            close();
+            Rebuild();
+        }
+
+        UIElement Header(string text, bool first) => new TextBlock
+        {
+            Text = text.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("TextMuted"),
+            Margin = new Thickness(10, first ? 4 : 14, 0, 4),
+        };
+
+        UIElement Item(SensorEntry e, SensorInfo? info, bool showHardware)
+        {
+            var selected = string.Equals(e.Id, v.SensorId, StringComparison.OrdinalIgnoreCase);
+            var text = new StackPanel();
+            var head = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+            head.Inlines.Add(new System.Windows.Documents.Run(e.Title));
+            if (!e.Recommended && info != null)
+                head.Inlines.Add(new System.Windows.Documents.Run("  " + SensorCatalog.TypeWord(info)) { Foreground = Res("TextMuted"), FontWeight = FontWeights.Normal });
+            text.Children.Add(head);
+            text.Children.Add(new TextBlock { Text = e.Description, Foreground = Res("TextMuted"), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+            if (e.Recommended && info != null && e.Id.StartsWith("auto:"))
+                text.Children.Add(new TextBlock { Text = $"Reads \u201c{info.Name.Split('\u2192').Last().Trim()}\u201d on {info.HardwareName}", Foreground = Res("TextSubtle"), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+            else if (showHardware && info != null)
+                text.Children.Add(new TextBlock { Text = info.HardwareName, Foreground = Res("TextSubtle"), FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) });
+
+            var val = new TextBlock { Text = SensorCatalog.FormatValue(info), Foreground = Res("Text"), Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top, FontWeight = FontWeights.SemiBold };
+            var row = new DockPanel();
+            DockPanel.SetDock(val, Dock.Right);
+            row.Children.Add(val);
+            row.Children.Add(text);
+            var idle = selected ? Res("LineStrong") : Brushes.Transparent;
+            var b = new Border { Child = row, Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(8), Background = idle, Cursor = Cursors.Hand };
+            b.MouseEnter += (_, _) => b.Background = Res("FieldHover");
+            b.MouseLeave += (_, _) => b.Background = idle;
+            b.MouseLeftButtonUp += (_, _) => Choose(e);
+            return b;
+        }
+
+        void Fill()
+        {
+            list.Children.Clear();
+            var words = search.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            hint.Visibility = words.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            if (words.Length > 0)
+            {
+                bool Match((SensorEntry entry, SensorInfo? info) x)
+                {
+                    var hay = $"{x.entry.Title} {x.entry.Description} {x.entry.Category} {x.info?.HardwareName} {x.info?.Type} {(x.info != null ? SensorCatalog.TypeWord(x.info) : "")}";
+                    return words.All(w => hay.Contains(w, StringComparison.OrdinalIgnoreCase));
+                }
+                var hits = recommended.Where(Match).Concat(raw.Where(Match)).Take(150).ToList();
+                if (hits.Count == 0) list.Children.Add(new TextBlock { Text = "Nothing matches.", Foreground = Res("TextMuted"), Margin = new Thickness(10, 8, 0, 8) });
+                var first = true;
+                foreach (var cat in SensorCatalog.CategoryOrder)
+                {
+                    var inCat = hits.Where(h => h.entry.Category == cat).ToList();
+                    if (inCat.Count == 0) continue;
+                    list.Children.Add(Header(cat, first));
+                    first = false;
+                    foreach (var h in inCat) list.Children.Add(Item(h.entry, h.info, true));
+                }
+                return;
+            }
+
+            list.Children.Add(new TextBlock
+            {
+                Text = "Recommended: these find the right sensor on any PC.", Foreground = Res("TextSubtle"), FontSize = 12, Margin = new Thickness(10, 0, 0, 2),
+            });
+            var firstHeader = true;
+            foreach (var cat in SensorCatalog.CategoryOrder)
+            {
+                var inCat = recommended.Where(r => r.entry.Category == cat).ToList();
+                if (inCat.Count == 0) continue;
+                list.Children.Add(Header(cat, firstHeader));
+                firstHeader = false;
+                foreach (var r in inCat) list.Children.Add(Item(r.entry, r.info, false));
+            }
+
+            var toggle = Ghost(showAll ? "Hide the full sensor list" : $"Show every hardware sensor ({raw.Count}, advanced)", "Every reading LibreHardwareMonitor finds on this PC", () => { showAll = !showAll; Fill(); });
+            toggle.HorizontalAlignment = HorizontalAlignment.Left;
+            toggle.Margin = new Thickness(2, 14, 0, 4);
+            list.Children.Add(toggle);
+            if (!showAll) return;
+
+            foreach (var cat in SensorCatalog.CategoryOrder)
+            {
+                foreach (var hw in raw.Where(r => r.entry.Category == cat).GroupBy(r => r.info!.HardwareName))
+                {
+                    list.Children.Add(Header($"{cat} \u00b7 {hw.Key}", false));
+                    foreach (var r in hw.OrderBy(r => SensorCatalog.TypeWord(r.info!)).ThenBy(r => r.entry.Title))
+                        list.Children.Add(Item(r.entry, r.info, false));
+                }
+            }
+        }
+
+        search.TextChanged += (_, _) => { Fill(); scroller.ScrollToTop(); };
+        Fill();
+
+        var stack = new DockPanel();
+        DockPanel.SetDock(searchBox, Dock.Top);
+        stack.Children.Add(searchBox);
+        stack.Children.Add(scroller);
+        var panel = new Border
+        {
+            Width = width, Background = Res("Card"), BorderBrush = Res("LineStrong"), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12), Padding = new Thickness(6), Child = stack,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.5, Color = Colors.Black },
+            Margin = new Thickness(0, 0, 12, 12),
+        };
+        panel.Loaded += (_, _) => search.Focus();
+        return panel;
     }
 
     private void MoveGroup(int index, int delta)
