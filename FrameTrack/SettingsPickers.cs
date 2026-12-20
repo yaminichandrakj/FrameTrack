@@ -35,7 +35,14 @@ public sealed partial class SettingsWindow
         var page = _page;
         _scroller.Content = null;
         page.Width = 720;
-        Snap(dir, "style-tab", new Border { Background = Res("Bg"), Padding = new Thickness(16), Child = page });
+        // Render the colours card on its own (the whole tab is taller than a screen).
+        var cards = page.Children.OfType<Border>().ToList();
+        var last = cards[^1];
+        page.Children.Remove(last);
+        last.Width = 720;
+        var wrap = new Border { Background = Res("Bg"), Padding = new Thickness(16), Child = last };
+        System.Windows.Documents.TextElement.SetForeground(wrap, Res("Text"));
+        Snap(dir, "colours-card", wrap);
     }
 
     private void Snap(string dir, string name, UIElement element)
@@ -85,12 +92,18 @@ public sealed partial class SettingsWindow
         return (field, popup);
     }
 
-    private Border PopupCard(UIElement child, double width) => new()
+    private Border PopupCard(UIElement child, double width)
     {
+        var card = new Border
+        {
         Width = width, Background = Res("Card"), BorderBrush = Res("LineStrong"), BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(12), Padding = new Thickness(12), Child = child, Margin = new Thickness(0, 0, 12, 12),
         Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.5, Color = Colors.Black },
-    };
+        };
+        // Popups don't inherit the window's text colour.
+        System.Windows.Documents.TextElement.SetForeground(card, Res("Text"));
+        return card;
+    }
 
     // ---------- colour picker ----------
 

@@ -409,7 +409,7 @@ public sealed partial class SettingsWindow : Window
     {
         var latest = Latest;
         var search = new TextBox { Margin = new Thickness(4, 4, 4, 8) };
-        var hint = new TextBlock { Text = "Search all sensors: temperature, fan, clock, hot spot\u2026", Foreground = Res("TextSubtle"), IsHitTestVisible = false, Margin = new Thickness(15, 0, 0, 4), VerticalAlignment = VerticalAlignment.Center };
+        var hint = new TextBlock { Text = "Search every sensor: temperature, fan, clock, power\u2026", Foreground = Res("TextSubtle"), IsHitTestVisible = false, Margin = new Thickness(15, 0, 0, 4), VerticalAlignment = VerticalAlignment.Center };
         var searchBox = new Grid();
         searchBox.Children.Add(search);
         searchBox.Children.Add(hint);
@@ -539,6 +539,8 @@ public sealed partial class SettingsWindow : Window
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.5, Color = Colors.Black },
             Margin = new Thickness(0, 0, 12, 12),
         };
+        // Popups don't inherit the window's text colour.
+        System.Windows.Documents.TextElement.SetForeground(panel, Res("Text"));
         if (!SnapshotMode) panel.Loaded += (_, _) => search.Focus();
         search.Text = initialSearch;
         return panel;
