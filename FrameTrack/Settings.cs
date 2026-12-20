@@ -57,6 +57,8 @@ public class AppSettings
     public bool LockPosition { get; set; } = true;
     public int PollingRateMs { get; set; } = 250;
     public bool StartWithWindows { get; set; } = false;
+    /// <summary>Look for new releases on GitHub at startup and twice a day.</summary>
+    public bool CheckForUpdates { get; set; } = true;
     /// <summary>Path to PresentMon.exe; blank uses the copy next to FrameTrack.exe.</summary>
     public string PresentMonPath { get; set; } = "";
     /// <summary>Exe whose FPS is shown. Blank follows the game in front.</summary>

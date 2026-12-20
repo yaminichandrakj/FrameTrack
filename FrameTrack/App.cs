@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -39,6 +40,10 @@ public static class Program
             Controller.SnapshotDir = snap["--snapshot=".Length..].Trim('"');
             SettingsWindow.SnapshotMode = true;
         }
+        // Testing only: act as an older version so the update flow can be tried against real releases.
+        if (preview && args.FirstOrDefault(a => a.StartsWith("--pretend-version=", StringComparison.OrdinalIgnoreCase)) is { } pv
+            && Version.TryParse(pv["--pretend-version=".Length..], out var pretend))
+            UpdateService.PretendVersion = pretend;
         if (preview)
         {
             var real = AppSettings.FilePath;
@@ -148,10 +153,23 @@ public sealed class Controller : IDisposable
             {
                 // Wait for sensors, render the pickers to images off-screen, and quit. Nothing is shown or focused.
                 var wait = new DispatcherTimer { Interval = TimeSpan.FromSeconds(7) };
-                wait.Tick += (_, _) =>
+                wait.Tick += async (_, _) =>
                 {
                     wait.Stop();
-                    try { new SettingsWindow(this).RenderSnapshots(SnapshotDir); }
+                    try
+                    {
+                        if (UpdateService.PretendVersion != null)
+                        {
+                            await CheckForUpdatesAsync(manual: true);
+                            Log.Write("Update check: " + UpdateStatus);
+                            if (AvailableUpdate != null)
+                            {
+                                var path = await UpdateService.DownloadAsync(AvailableUpdate, null);
+                                Log.Write($"Update download verified: {path} ({new FileInfo(path).Length} bytes, sha256 {(AvailableUpdate.Sha256 != null ? "checked" : "not published")})");
+                            }
+                        }
+                        new SettingsWindow(this).RenderSnapshots(SnapshotDir);
+                    }
                     catch (Exception ex) { Log.Write("Snapshot failed: " + ex); }
                     _app.Shutdown();
                 };
@@ -160,12 +178,14 @@ public sealed class Controller : IDisposable
             }
             OpenSettings();
             _settingsWindow!.Closed += (_, _) => _app.Shutdown();
+            StartUpdateChecks();
             return;
         }
 
         CreateTray();
         RegisterHotkeys();
         ApplyStartup();
+        StartUpdateChecks();
 
         _detectTimer.Tick += (_, _) => Tick();
         _detectTimer.Start();
@@ -432,6 +452,7 @@ public sealed class Controller : IDisposable
     {
         _tray = new Forms.NotifyIcon { Icon = MakeIcon(), Visible = true, Text = "FrameTrack" };
         _tray.DoubleClick += (_, _) => OpenSettings();
+        _tray.BalloonTipClicked += (_, _) => { var a = _balloonAction; _balloonAction = null; a?.Invoke(); };
         RefreshTrayMenu();
     }
 
@@ -446,6 +467,13 @@ public sealed class Controller : IDisposable
     {
         if (_tray == null) return;
         var menu = new Forms.ContextMenuStrip();
+        if (AvailableUpdate is { } update)
+        {
+            menu.Items.Add(new Forms.ToolStripMenuItem($"Update to {update.Version.ToString(3)} (download and install)", null, (_, _) => InstallUpdate())
+                { Font = new Font(Forms.Control.DefaultFont, System.Drawing.FontStyle.Bold), Enabled = !UpdateBusy });
+            menu.Items.Add(new Forms.ToolStripMenuItem($"What's new in {update.Version.ToString(3)} (GitHub)", null, (_, _) => OpenUrl(update.PageUrl)));
+            menu.Items.Add(new Forms.ToolStripSeparator());
+        }
         menu.Items.Add(new Forms.ToolStripMenuItem("Show overlay") { Enabled = false });
         foreach (var mode in new[] { OverlayMode.Auto, OverlayMode.Always, OverlayMode.Off })
         {
@@ -472,14 +500,117 @@ public sealed class Controller : IDisposable
         RefreshTrayMenu();
     }
 
-    private void ShowBalloon(string title, string text)
+    private Action? _balloonAction;
+
+    private void ShowBalloon(string title, string text, Action? onClick = null, int ms = 2500)
     {
-        try { _tray?.ShowBalloonTip(2500, title, text, Forms.ToolTipIcon.None); } catch { }
+        _balloonAction = onClick;
+        try { _tray?.ShowBalloonTip(ms, title, text, Forms.ToolTipIcon.None); } catch { }
     }
 
-    public void OpenSettings()
+    // ---------- updates ----------
+
+    private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(12) };
+    private Version? _notifiedVersion;
+
+    public UpdateInfo? AvailableUpdate { get; private set; }
+    public string UpdateStatus { get; private set; } = "";
+    public bool UpdateBusy { get; private set; }
+    /// <summary>Raised when an update is found, checked, or downloading progresses.</summary>
+    public event Action? UpdateStateChanged;
+
+    private void StartUpdateChecks()
     {
-        if (_settingsWindow != null) { _settingsWindow.Activate(); return; }
+        var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_previewOnly ? 1 : 20) };
+        first.Tick += (_, _) => { first.Stop(); if (_s.CheckForUpdates) _ = CheckForUpdatesAsync(manual: false); };
+        first.Start();
+        _updateTimer.Tick += (_, _) => { if (_s.CheckForUpdates) _ = CheckForUpdatesAsync(manual: false); };
+        _updateTimer.Start();
+    }
+
+    public async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (UpdateBusy) return;
+        UpdateBusy = true;
+        UpdateStatus = "Checking for updates\u2026";
+        UpdateStateChanged?.Invoke();
+        try
+        {
+            AvailableUpdate = await UpdateService.CheckAsync();
+            UpdateStatus = AvailableUpdate == null
+                ? $"You're up to date ({UpdateService.CurrentVersion.ToString(3)})."
+                : $"FrameTrack {AvailableUpdate.Version.ToString(3)} is available.";
+            if (AvailableUpdate != null && AvailableUpdate.Version != _notifiedVersion)
+            {
+                _notifiedVersion = AvailableUpdate.Version;
+                ShowBalloon($"FrameTrack {AvailableUpdate.Version.ToString(3)} is available",
+                    "Click to see what's new and update. You can also update from the tray menu.", () => OpenSettings("About"), 8000);
+            }
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus = "Couldn't check for updates: " + ex.Message;
+            Log.Write(UpdateStatus);
+        }
+        finally
+        {
+            UpdateBusy = false;
+            RefreshTrayMenu();
+            UpdateStateChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Download the new installer and run it; it closes FrameTrack, installs, and starts the new version.</summary>
+    public async void InstallUpdate()
+    {
+        if (AvailableUpdate is not { } update || UpdateBusy) return;
+        UpdateBusy = true;
+        try
+        {
+            var lastPercent = -1;
+            var progress = new Progress<double>(p =>
+            {
+                var percent = (int)(p * 100);
+                if (percent == lastPercent) return;
+                lastPercent = percent;
+                UpdateStatus = $"Downloading FrameTrack {update.Version.ToString(3)}\u2026 {percent}%";
+                UpdateStateChanged?.Invoke();
+            });
+            UpdateStatus = $"Downloading FrameTrack {update.Version.ToString(3)}\u2026";
+            UpdateStateChanged?.Invoke();
+            var path = await UpdateService.DownloadAsync(update, progress);
+            Log.Write("Update downloaded: " + path);
+            if (_previewOnly)
+            {
+                UpdateStatus = "Downloaded and verified (preview: not installing).";
+                return;
+            }
+            UpdateStatus = "Installing\u2026 FrameTrack will restart.";
+            UpdateStateChanged?.Invoke();
+            UpdateService.RunInstaller(path);
+            _app.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus = "Update failed: " + ex.Message;
+            Log.Write(UpdateStatus);
+        }
+        finally
+        {
+            UpdateBusy = false;
+            UpdateStateChanged?.Invoke();
+        }
+    }
+
+    public static void OpenUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    public void OpenSettings(string? tab = null)
+    {
+        if (_settingsWindow != null) { if (tab != null) _settingsWindow.SelectTab(tab); _settingsWindow.Activate(); return; }
+        if (tab != null) SettingsWindow.StartTab = tab;
         _settingsWindow = new SettingsWindow(this);
         _settingsWindow.Closed += (_, _) => { _settingsWindow = null; SetPreview(false); };
         SetPreview(true);

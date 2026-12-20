@@ -30,6 +30,22 @@ public sealed partial class SettingsWindow
         Snap(dir, "sensor-search-hot", PickerPanel(copy, 560, () => { }, "hot"));
         Snap(dir, "colour", ColourPanel(ParseColour(S.GoodColor), _ => { }));
         Snap(dir, "font", FontPanel(_ => { }, _ => { }));
+        if (_updateHost.Content is Border banner)
+        {
+            _updateHost.Content = null;
+            banner.Width = 720;
+            var bw = new Border { Background = Res("Bg"), Padding = new Thickness(16), Child = banner };
+            System.Windows.Documents.TextElement.SetForeground(bw, Res("Text"));
+            Snap(dir, "update-banner", bw);
+        }
+        _tab = "About";
+        ShowTab("About");
+        var updatesCard = _page.Children.OfType<Border>().ElementAt(1);
+        _page.Children.Remove(updatesCard);
+        updatesCard.Width = 720;
+        var uw = new Border { Background = Res("Bg"), Padding = new Thickness(16), Child = updatesCard };
+        System.Windows.Documents.TextElement.SetForeground(uw, Res("Text"));
+        Snap(dir, "updates-card", uw);
         _tab = "Style";
         ShowTab("Style");
         var page = _page;

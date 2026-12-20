@@ -55,6 +55,8 @@ Filename: "{tmp}\PawnIO_setup.exe"; Parameters: "-install -silent"; StatusMsg: "
 Filename: "{app}\FrameTrack.exe"; Parameters: "--set-startup=1"; StatusMsg: "Setting up start with Windows..."; Tasks: startup; Flags: runhidden waituntilterminated
 Filename: "{app}\FrameTrack.exe"; Parameters: "--set-startup=0"; Tasks: not startup; Flags: runhidden waituntilterminated
 Filename: "{app}\FrameTrack.exe"; Description: "Launch FrameTrack"; Flags: postinstall nowait skipifsilent runascurrentuser
+; In-app updates run the installer with /RESTARTAPP: start the new version when done.
+Filename: "{app}\FrameTrack.exe"; Flags: nowait runascurrentuser; Check: RestartAfterUpdate
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM FrameTrack.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopFrameTrack"
@@ -140,4 +142,9 @@ begin
   if DirExists(SettingsDir) and not UninstallSilent then
     if MsgBox('Also delete your FrameTrack settings?', mbConfirmation, MB_YESNO) = IDYES then
       DelTree(SettingsDir, True, True, True);
+end;
+
+function RestartAfterUpdate: Boolean;
+begin
+  Result := Pos('/RESTARTAPP', Uppercase(GetCmdTail)) > 0;
 end;

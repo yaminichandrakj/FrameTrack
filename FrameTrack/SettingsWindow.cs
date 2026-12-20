@@ -28,6 +28,8 @@ public sealed partial class SettingsWindow : Window
     private readonly ContentControl _modeHost = new();
     private readonly StackPanel _tabs = new() { Orientation = Orientation.Horizontal };
     private readonly TextBlock _recordStatus = new();
+    private readonly ContentControl _updateHost = new();
+    private readonly TextBlock _updateStatus = new() { TextWrapping = TextWrapping.Wrap };
     private string _tab = "Stats";
     private int _groupCounter;
     private readonly HashSet<MetricValue> _expanded = new();
@@ -75,7 +77,8 @@ public sealed partial class SettingsWindow : Window
         Content = root;
 
         _c.DataUpdated += OnData;
-        Closed += (_, _) => _c.DataUpdated -= OnData;
+        _c.UpdateStateChanged += OnUpdateState;
+        Closed += (_, _) => { _c.DataUpdated -= OnData; _c.UpdateStateChanged -= OnUpdateState; };
         Closing += (_, _) => _c.ApplySettings(S, save: true);
 
         _preview.Build(S);
@@ -84,6 +87,51 @@ public sealed partial class SettingsWindow : Window
         // Building a tab moves focus into it, which would scroll the page down; keep each tab opening at the top.
         _page.RequestBringIntoView += (_, e) => { if (DateTime.UtcNow < _suppressBringIntoViewUntil) e.Handled = true; };
         Loaded += (_, _) => Dispatcher.BeginInvoke(() => { Keyboard.ClearFocus(); _scroller.ScrollToTop(); }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
+    private void OnUpdateState()
+    {
+        RefreshUpdateBanner();
+        _updateStatus.Text = _c.UpdateStatus;
+    }
+
+    /// <summary>Opens a tab (used when the update notification is clicked).</summary>
+    public void SelectTab(string name)
+    {
+        foreach (var rb in _tabs.Children.OfType<RadioButton>())
+            if ((string)rb.Content == name) rb.IsChecked = true;
+    }
+
+    private void RefreshUpdateBanner()
+    {
+        if (_c.AvailableUpdate is not { } u) { _updateHost.Content = null; return; }
+        var dot = new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, Fill = Res("Green"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock { Text = $"FrameTrack {u.Version.ToString(3)} is available", FontWeight = FontWeights.SemiBold });
+        text.Children.Add(new TextBlock
+        {
+            Text = _c.UpdateBusy || _c.UpdateStatus.StartsWith("Update failed") || _c.UpdateStatus.StartsWith("Downloaded")
+                ? _c.UpdateStatus : $"You have {UpdateService.CurrentVersion.ToString(3)}. Updating keeps your settings.",
+            Foreground = Res("TextMuted"), FontSize = 12, TextWrapping = TextWrapping.Wrap,
+        });
+        var install = Btn("Download and install", _c.InstallUpdate, "PrimaryButton");
+        install.IsEnabled = !_c.UpdateBusy && u.SetupUrl != null;
+        var page = Btn("What's new on GitHub", () => Controller.OpenUrl(u.PageUrl));
+        page.Margin = new Thickness(8, 0, 0, 0);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        buttons.Children.Add(install);
+        buttons.Children.Add(page);
+        var dock = new DockPanel();
+        DockPanel.SetDock(dot, Dock.Left);
+        DockPanel.SetDock(buttons, Dock.Right);
+        dock.Children.Add(dot);
+        dock.Children.Add(buttons);
+        dock.Children.Add(text);
+        _updateHost.Content = new Border
+        {
+            Background = Res("Card"), BorderBrush = Res("Green"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(16, 10, 12, 10), Margin = new Thickness(0, 0, 0, 14), Child = dock,
+        };
     }
 
     private void OnData(IReadOnlyDictionary<string, SensorInfo> data)
@@ -172,6 +220,10 @@ public sealed partial class SettingsWindow : Window
             Child = previewArea,
             ClipToBounds = true,
         });
+
+        _updateHost.Margin = new Thickness(0, 0, 0, 0);
+        header.Children.Add(_updateHost);
+        RefreshUpdateBanner();
 
         foreach (var name in new[] { "Stats", "Style", "Settings", "About" })
         {
@@ -767,11 +819,26 @@ public sealed partial class SettingsWindow : Window
         about.Children.Add(Note("Sensors by LibreHardwareMonitor (MPL-2.0). Frame timing by Intel PresentMon (MIT). FrameTrack is MIT licensed."));
         var links = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
         links.Children.Add(Btn("GitHub page", () => OpenUrl("https://github.com/yaminichandrakj/FrameTrack")));
-        var rel = Btn("Check for updates", () => OpenUrl("https://github.com/yaminichandrakj/FrameTrack/releases"));
+        var rel = Btn("All releases", () => OpenUrl(UpdateService.ReleasesPage));
         rel.Margin = new Thickness(8, 0, 0, 0);
         links.Children.Add(rel);
         about.Children.Add(links);
         _page.Children.Add(Card("About", about));
+
+        var updates = new StackPanel();
+        updates.Children.Add(Switch("Check for updates automatically", "Looks at GitHub when FrameTrack starts and twice a day, and tells you when a new version is out.",
+            () => S.CheckForUpdates, v => S.CheckForUpdates = v));
+        var check = Btn("Check now", () => _ = _c.CheckForUpdatesAsync(manual: true));
+        check.HorizontalAlignment = HorizontalAlignment.Left;
+        check.Margin = new Thickness(0, 6, 0, 0);
+        updates.Children.Add(check);
+        _updateStatus.Text = string.IsNullOrEmpty(_c.UpdateStatus) ? $"You have FrameTrack {UpdateService.CurrentVersion.ToString(3)}." : _c.UpdateStatus;
+        _updateStatus.Foreground = Res("TextMuted");
+        _updateStatus.Margin = new Thickness(0, 10, 0, 0);
+        if (_updateStatus.Parent is Panel oldParent) oldParent.Children.Remove(_updateStatus);
+        updates.Children.Add(_updateStatus);
+        updates.Children.Add(Note("\u201cDownload and install\u201d gets the installer from GitHub, checks it against the release's checksum, then installs it and restarts FrameTrack. Your settings are kept."));
+        _page.Children.Add(Card("Updates", updates));
 
         var keys = new StackPanel();
         foreach (var (k, what) in new[]
