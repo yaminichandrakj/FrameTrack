@@ -90,7 +90,12 @@ public sealed partial class SettingsWindow : Window
     {
         _preview.Update(data);
         _recordStatus.Text = RecordText();
+        // The Stats tab was built before hardware sensors were ready: rebuild it once they are.
+        if (_tab == "Stats" && !_statsHadSensors && data.Keys.Any(k => k.StartsWith('/')) && !IsKeyboardFocusWithin)
+            Rebuild();
     }
+
+    private bool _statsHadSensors;
 
     /// <summary>Called when settings change elsewhere (tray, hotkeys, dragging the overlay).</summary>
     public void SyncFromSettings()
@@ -227,7 +232,8 @@ public sealed partial class SettingsWindow : Window
 
     private void BuildStats()
     {
-        if (!Latest.Keys.Any(k => k.StartsWith('/')))
+        _statsHadSensors = Latest.Keys.Any(k => k.StartsWith('/'));
+        if (!_statsHadSensors)
             _page.Children.Add(Note("Hardware sensors are still loading (" + (_c.Sensors?.Status ?? "not started") + "). Switch tabs to refresh the list."));
 
         for (var gi = 0; gi < S.Groups.Count; gi++)
@@ -399,7 +405,7 @@ public sealed partial class SettingsWindow : Window
         return field;
     }
 
-    private UIElement PickerPanel(MetricValue v, double width, Action close)
+    private UIElement PickerPanel(MetricValue v, double width, Action close, string initialSearch = "")
     {
         var latest = Latest;
         var search = new TextBox { Margin = new Thickness(4, 4, 4, 8) };
@@ -533,7 +539,8 @@ public sealed partial class SettingsWindow : Window
             Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.5, Color = Colors.Black },
             Margin = new Thickness(0, 0, 12, 12),
         };
-        panel.Loaded += (_, _) => search.Focus();
+        if (!SnapshotMode) panel.Loaded += (_, _) => search.Focus();
+        search.Text = initialSearch;
         return panel;
     }
 

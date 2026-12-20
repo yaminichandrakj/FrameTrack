@@ -33,6 +33,12 @@ public static class Program
         // --ui-preview: open only the settings window on a copy of the settings (used to check the UI).
         var preview = args.Contains("--ui-preview", StringComparer.OrdinalIgnoreCase);
         if (args.FirstOrDefault(a => a.StartsWith("--tab=", StringComparison.OrdinalIgnoreCase)) is { } tab) SettingsWindow.StartTab = tab[6..];
+        if (args.FirstOrDefault(a => a.StartsWith("--snapshot=", StringComparison.OrdinalIgnoreCase)) is { } snap)
+        {
+            preview = true;
+            Controller.SnapshotDir = snap["--snapshot=".Length..].Trim('"');
+            SettingsWindow.SnapshotMode = true;
+        }
         if (preview)
         {
             var real = AppSettings.FilePath;
@@ -99,6 +105,9 @@ public sealed class Controller : IDisposable
     /// <summary>Every sensor snapshot, on the UI thread (the settings preview listens to this).</summary>
     public event Action<IReadOnlyDictionary<string, SensorInfo>>? DataUpdated;
 
+    /// <summary>--snapshot=&lt;folder&gt;: render the settings pickers to PNGs and exit (UI checks).</summary>
+    public static string? SnapshotDir { get; set; }
+
     public Controller(Application app, bool previewOnly = false)
     {
         _app = app;
@@ -135,6 +144,20 @@ public sealed class Controller : IDisposable
                 }
                 return fake.ToArray();
             };
+            if (SnapshotDir != null)
+            {
+                // Wait for sensors, render the pickers to images off-screen, and quit. Nothing is shown or focused.
+                var wait = new DispatcherTimer { Interval = TimeSpan.FromSeconds(7) };
+                wait.Tick += (_, _) =>
+                {
+                    wait.Stop();
+                    try { new SettingsWindow(this).RenderSnapshots(SnapshotDir); }
+                    catch (Exception ex) { Log.Write("Snapshot failed: " + ex); }
+                    _app.Shutdown();
+                };
+                wait.Start();
+                return;
+            }
             OpenSettings();
             _settingsWindow!.Closed += (_, _) => _app.Shutdown();
             return;
@@ -246,7 +269,7 @@ public sealed class Controller : IDisposable
     private void UpdateVisibility()
     {
         if (_overlay == null) return;
-        var visible = _previewOnly || _overlay.EditMode || _preview || _userForced || (!_userHidden && BaseVisible);
+        var visible = (_previewOnly && SnapshotDir == null) || _overlay.EditMode || _preview || _userForced || (!_userHidden && BaseVisible);
         if (visible && !_overlay.IsVisible) { _overlay.Show(); _overlay.Reposition(); }
         else if (!visible && _overlay.IsVisible) _overlay.Hide();
     }

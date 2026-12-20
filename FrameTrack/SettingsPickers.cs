@@ -15,6 +15,50 @@ namespace FrameTrack;
 /// <summary>The colour and font pickers of the settings window.</summary>
 public sealed partial class SettingsWindow
 {
+    // ---------- test snapshots: render pickers to PNG off-screen, without touching the desktop ----------
+
+    /// <summary>Set by --snapshot: panels must not take keyboard focus.</summary>
+    public static bool SnapshotMode { get; set; }
+
+    public void RenderSnapshots(string dir)
+    {
+        System.IO.Directory.CreateDirectory(dir);
+        var v = S.Groups.SelectMany(g => g.Values).FirstOrDefault(x => x.SensorId == "auto:cpu-load") ?? new MetricValue { SensorId = "auto:cpu-load" };
+        var copy = new MetricValue { SensorId = v.SensorId, Name = v.Name };
+        Snap(dir, "sensor", PickerPanel(copy, 560, () => { }));
+        Snap(dir, "sensor-search-temp", PickerPanel(copy, 560, () => { }, "temp"));
+        Snap(dir, "sensor-search-hot", PickerPanel(copy, 560, () => { }, "hot"));
+        Snap(dir, "colour", ColourPanel(ParseColour(S.GoodColor), _ => { }));
+        Snap(dir, "font", FontPanel(_ => { }, _ => { }));
+        _tab = "Style";
+        ShowTab("Style");
+        var page = _page;
+        _scroller.Content = null;
+        page.Width = 720;
+        Snap(dir, "style-tab", new Border { Background = Res("Bg"), Padding = new Thickness(16), Child = page });
+    }
+
+    private void Snap(string dir, string name, UIElement element)
+    {
+        var host = new Window
+        {
+            WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Res("Bg"), ShowInTaskbar = false, ShowActivated = false,
+            Left = -30000, Top = -30000, SizeToContent = SizeToContent.WidthAndHeight, Content = element, Topmost = false, Focusable = false,
+        };
+        host.Show();
+        host.UpdateLayout();
+        Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        host.UpdateLayout();
+        var fe = (FrameworkElement)element;
+        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(fe.ActualWidth * 1.5), (int)Math.Ceiling(fe.ActualHeight * 1.5), 144, 144, PixelFormats.Pbgra32);
+        rtb.Render(fe);
+        var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+        using (var f = System.IO.File.Create(System.IO.Path.Combine(dir, name + ".png"))) enc.Save(f);
+        host.Content = null;
+        host.Close();
+    }
+
     // ---------- shared: a field that opens a popup ----------
 
     private (Border field, Popup popup) PopupField(UIElement content, double minWidth)
@@ -303,7 +347,7 @@ public sealed partial class SettingsWindow
         DockPanel.SetDock(stack.Children[1], Dock.Top);
         stack.Children.Add(list);
         var card = PopupCard(stack, 400);
-        card.Loaded += (_, _) => search.Focus();
+        if (!SnapshotMode) card.Loaded += (_, _) => search.Focus();
         return card;
     }
 }
