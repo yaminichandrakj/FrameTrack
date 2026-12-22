@@ -1,5 +1,6 @@
 # Runs real FrameTrack updates on this machine: installs, replaces and restarts the app.
 # Meant for the GitHub Actions runner only (it installs to Program Files and stops FrameTrack).
+param([Parameter(Mandatory)][ValidateSet('in-app', 'damaged', 'locked', 'from-released')][string]$Scenario)
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'Only run this on GitHub Actions: it installs and removes FrameTrack.' }
 
@@ -9,7 +10,6 @@ $app = "$env:ProgramFiles\FrameTrack"; $exe = "$app\FrameTrack.exe"
 $data = "$env:APPDATA\FrameTrack"
 $new = ([xml](Get-Content FrameTrack/FrameTrack.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 $newSetup = (Get-Item "dist\FrameTrack-Setup-$new.exe").FullName
-$iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 
 function Installed { (Get-Item $exe).VersionInfo.ProductVersion -replace '\+.*' }
 function Running { @(Get-Process FrameTrack -ErrorAction SilentlyContinue) }
@@ -36,13 +36,7 @@ function Install($setup) {
 }
 function Log-Has($text) { (Test-Path "$data\frametrack.log") -and (Select-String -Path "$data\frametrack.log" -SimpleMatch $text -Quiet) }
 
-# An "old" version of the current code that reads its release feed from this machine.
-dotnet publish FrameTrack/FrameTrack.csproj -c Release -o "$work\old" -p:Version=0.0.1 "-p:DefineConstants=UPDATE_TEST"
-if ($LASTEXITCODE -ne 0) { throw 'Building the old version failed' }
-Copy-Item out\PresentMon.exe "$work\old"
-& $iscc /DAppVersion=0.0.1 "/DSourceDir=$work\old" "/O$work" installer\FrameTrack.iss | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'Building the old installer failed' }
-$oldSetup = "$work\FrameTrack-Setup-0.0.1.exe"
+$oldSetup = "$PWD\old-setup\FrameTrack-Setup-0.0.1.exe"
 
 New-Item -ItemType Directory -Force "$work\feed" | Out-Null
 Copy-Item $newSetup "$work\feed"
@@ -57,7 +51,8 @@ $sha = (Get-FileHash $newSetup).Hash
 $env:FRAMETRACK_TEST_FEED = 'http://127.0.0.1:8765/latest.json'
 
 try {
-  Write-Host '1. Update from inside the app'
+  if ($Scenario -eq 'in-app') {
+  Write-Host 'Update from inside the app'
   Reset-App; Install $oldSetup; Write-Feed $sha
   # A setting changed in the app after installing must survive the update.
   New-Item -ItemType Directory -Force $data | Out-Null
@@ -76,16 +71,20 @@ try {
   Write-Host '  ok: new version still running after its temporary files were cleaned up'
   if (Test-Path "$env:TEMP\FrameTrack-update") { throw 'FAILED: downloaded installer left behind' }
   Save-Logs '1-in-app'
+  }
 
-  Write-Host '2. Damaged download'
+  if ($Scenario -eq 'damaged') {
+  Write-Host 'Damaged download'
   Reset-App; Install $oldSetup; Write-Feed ('0' * 64)
   Start-Process $exe
   Wait-Until 'damaged download refused' 60 { Log-Has "doesn't match the release's checksum" }
   if ((Installed) -ne '0.0.1' -or (Running).Count -ne 1) { throw 'FAILED: the old version should still be running' }
   Write-Host '  ok: old version still running'
   Save-Logs '2-damaged'
+  }
 
-  Write-Host '3. A file that cannot be replaced'
+  if ($Scenario -eq 'locked') {
+  Write-Host 'A file that cannot be replaced'
   Reset-App; Install $oldSetup; Write-Feed $sha
   $lock = [IO.File]::Open("$app\PresentMon.exe", 'Open', 'Read', 'Read')
   try {
@@ -96,8 +95,10 @@ try {
     Write-Host '  ok: old version restarted, nothing half-installed'
   } finally { $lock.Dispose() }
   Save-Logs '3-locked'
+  }
 
-  Write-Host '4. Update from the released 0.3.3, the way its updater does it'
+  if ($Scenario -eq 'from-released') {
+  Write-Host 'Update from the released 0.3.3, the way its updater does it'
   Remove-Item Env:FRAMETRACK_TEST_FEED
   Reset-App
   Invoke-WebRequest 'https://github.com/yaminichandrakj/FrameTrack/releases/download/v0.3.3/FrameTrack-Setup-0.3.3.exe' -OutFile "$work\0.3.3.exe"
@@ -111,7 +112,8 @@ try {
   if ((Running).Count -ne 1) { throw 'FAILED: the new version did not stay open' }
   Write-Host '  ok: still running'
   Save-Logs '4-from-0.3.3'
-  Write-Host 'All update tests passed.'
+  }
+  Write-Host "Update test '$Scenario' passed."
 }
 catch { Save-Logs 'failed'; Get-Content "$data\frametrack.log" -Tail 30 -ErrorAction SilentlyContinue; Get-Content "$data\update-install.log" -Tail 40 -ErrorAction SilentlyContinue; throw }
 finally { Stop-Process $server -Force -ErrorAction SilentlyContinue; Running | Stop-Process -Force }

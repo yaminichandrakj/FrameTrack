@@ -67,6 +67,11 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          name: FrameTrack-zip
+          path: FrameTrack-win-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
           name: FrameTrack-UI-preview
           path: preview/FrameTrack.exe
 
@@ -75,22 +80,68 @@ jobs:
           name: FrameTrack-Setup
           path: dist/*.exe
 
-      # Real updates: old version running -> update -> new version running. Nothing is released if this fails.
+      # An "old" version of the same code that reads its release feed from the test machine (never released).
+      - name: Build the old version for the update tests
+        shell: pwsh
+        run: |
+          dotnet publish FrameTrack/FrameTrack.csproj -c Release -o old -p:Version=0.0.1 "-p:DefineConstants=UPDATE_TEST"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item out/PresentMon.exe old
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.0.1 "/DSourceDir=$PWD\old" "/O$PWD\old-setup" installer/FrameTrack.iss
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-test-old-setup
+          path: old-setup/*.exe
+
+  # Real updates on clean machines: old version running -> update -> new version running.
+  update-test:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [in-app, damaged, locked, from-released]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: FrameTrack-Setup
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-test-old-setup
+          path: old-setup
       - name: Test updating
         shell: pwsh
-        timeout-minutes: 20
-        run: ./tests/update-test.ps1
-
-      - name: Keep update test logs
+        run: ./tests/update-test.ps1 ${{ matrix.scenario }}
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: update-test-logs
+          name: update-test-logs-${{ matrix.scenario }}
           path: update-test/logs
           if-no-files-found: ignore
 
+  # Nothing is released unless every update test passed.
+  release:
+    needs: [build, update-test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FrameTrack-Setup
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: FrameTrack-zip
+          path: .
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
