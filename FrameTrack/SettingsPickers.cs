@@ -38,6 +38,17 @@ public sealed partial class SettingsWindow
             System.Windows.Documents.TextElement.SetForeground(bw, Res("Text"));
             Snap(dir, "update-banner", bw);
         }
+        _c.SeedForSnapshot();
+        _tab = "Settings";
+        ShowTab("Settings");
+        foreach (var (card, i) in _page.Children.OfType<Border>().Take(2).ToList().Select((x, i) => (x, i)))
+        {
+            _page.Children.Remove(card);
+            card.Width = 720;
+            var sw = new Border { Background = Res("Bg"), Padding = new Thickness(16), Child = card };
+            System.Windows.Documents.TextElement.SetForeground(sw, Res("Text"));
+            Snap(dir, i == 0 ? "when-card" : "games-card", sw);
+        }
         _tab = "About";
         ShowTab("About");
         var updatesCard = _page.Children.OfType<Border>().ElementAt(1);

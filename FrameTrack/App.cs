@@ -339,6 +339,13 @@ public sealed class Controller : IDisposable
         else if (!visible && _overlay.IsVisible) _overlay.Hide();
     }
 
+    /// <summary>--snapshot only: example apps, since nothing is detected in that mode.</summary>
+    internal void SeedForSnapshot()
+    {
+        _recentApps.AddRange(new[] { "SomeApp.exe", "chrome.exe", "Game-Win64-Shipping.exe" });
+        LastGameExe = "SomeApp.exe";
+    }
+
     /// <summary>Always (or never) treat an app as a game.</summary>
     public void SetIsGame(string exe, bool isGame)
     {
