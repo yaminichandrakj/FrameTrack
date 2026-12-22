@@ -739,7 +739,15 @@ public sealed class Controller : IDisposable
             path.CloseFigure();
             g.FillPath(bg, path);
             using var bar = new SolidBrush(System.Drawing.Color.FromArgb(255, 76, 159, 255));
-            using var bar2 = new SolidBrush(System.Drawing.Color.FromArgb(255, 242, 244, 247));
+            // Usage colours: green when low, yellow, then red at the top. Same drawing as FrameTrack.ico.
+            using var bar2 = new System.Drawing.Drawing2D.LinearGradientBrush(new PointF(0, 26), new PointF(0, 12), System.Drawing.Color.Black, System.Drawing.Color.Black)
+            {
+                InterpolationColors = new ColorBlend
+                {
+                    Colors = [System.Drawing.Color.FromArgb(23, 178, 106), System.Drawing.Color.FromArgb(23, 178, 106), System.Drawing.Color.FromArgb(245, 184, 65), System.Drawing.Color.FromArgb(255, 90, 95)],
+                    Positions = [0f, 0.15f, 0.6f, 1f],
+                },
+            };
             g.FillRectangle(bar2, 7, 17, 4, 8);
             g.FillRectangle(bar, 14, 9, 4, 16);
             g.FillRectangle(bar2, 21, 13, 4, 12);
