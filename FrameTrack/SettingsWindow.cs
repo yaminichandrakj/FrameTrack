@@ -740,22 +740,20 @@ public sealed partial class SettingsWindow : Window
         when.Children.Add(Note("Only in games: shows while a fullscreen or borderless game is in front. Always: shows all the time, everywhere. Off: hidden until you press the show/hide hotkey."));
         when.Children.Add(Switch("Hide when I alt-tab out of the game", "In \"Only in games\" mode.", () => S.HideWhenGameNotFocused, v => S.HideWhenGameNotFocused = v));
         when.Children.Add(SliderRow("Hide delay after leaving a game", 0, 10000, 100, () => S.AutoHideDelayMs, v => S.AutoHideDelayMs = (int)v, "0' ms'"));
+        when.Children.Add(Switch("Keep out of screenshots", "The overlay stays off screenshots and recordings, and hides while you pick an area with Win+Shift+S. Turn this off to capture your stats.",
+            () => S.HideFromScreenshots, v => S.HideFromScreenshots = v));
         _page.Children.Add(Card("When to show", when));
 
         var games = new StackPanel();
-        games.Children.Add(Note("Apps that always count as games, even in a window (one exe per line):"));
-        games.Children.Add(ProcessList(() => S.GameProcesses, v => S.GameProcesses = v, 80));
-        var add = Btn("Add the last app I had in front" + (_c.LastForegroundExe is { } last ? $"  ({last})" : ""), () =>
+        if (_c.RecentApps.Count > 0)
         {
-            var exe = _c.LastForegroundExe;
-            if (exe == null || S.GameProcesses.Contains(exe, StringComparer.OrdinalIgnoreCase)) return;
-            S.GameProcesses.Add(exe);
-            S.IgnoredProcesses.RemoveAll(x => string.Equals(x, exe, StringComparison.OrdinalIgnoreCase));
-            Rebuild();
-        });
-        add.HorizontalAlignment = HorizontalAlignment.Left;
-        add.Margin = new Thickness(0, 8, 0, 14);
-        games.Children.Add(add);
+            games.Children.Add(Note("Recently in front. If the overlay shows up over one of these when it shouldn't, choose Never."));
+            foreach (var exe in _c.RecentApps) games.Children.Add(RecentAppRow(exe));
+        }
+        var always = Note("Apps that always count as games, even in a window (one exe per line):");
+        if (_c.RecentApps.Count > 0) always.Margin = new Thickness(0, 14, 0, 6);
+        games.Children.Add(always);
+        games.Children.Add(ProcessList(() => S.GameProcesses, v => S.GameProcesses = v, 80));
         games.Children.Add(Note("Apps that never count as games, even fullscreen (browsers, video players...):"));
         games.Children.Add(ProcessList(() => S.IgnoredProcesses, v => S.IgnoredProcesses = v, 140));
         _page.Children.Add(Card("Games", games));
@@ -969,6 +967,33 @@ public sealed partial class SettingsWindow : Window
         var tb = new TextBox { Text = get() };
         tb.TextChanged += (_, _) => { set(tb.Text); Apply(); };
         return Row(label, tb);
+    }
+
+    /// <summary>One recently used app, with a choice of how FrameTrack treats it.</summary>
+    private UIElement RecentAppRow(string exe)
+    {
+        bool Has(List<string> list) => list.Any(x => string.Equals(x.Trim(), exe, StringComparison.OrdinalIgnoreCase));
+        var isGame = Has(S.GameProcesses);
+        var isNever = !isGame && Has(S.IgnoredProcesses);
+        var name = new TextBlock { Text = exe, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var state = isGame ? "Always a game" : isNever ? "Never a game"
+            : string.Equals(exe, _c.LastGameExe, StringComparison.OrdinalIgnoreCase) ? "The overlay showed for this" : "Automatic";
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(name);
+        info.Children.Add(new TextBlock { Text = state, FontSize = 12, Foreground = Res("TextMuted") });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var yes = Btn("Always", () => { _c.SetIsGame(exe, true); Rebuild(); });
+        yes.IsEnabled = !isGame;
+        var no = Btn("Never", () => { _c.SetIsGame(exe, false); Rebuild(); });
+        no.IsEnabled = !isNever;
+        no.Margin = new Thickness(8, 0, 0, 0);
+        buttons.Children.Add(yes);
+        buttons.Children.Add(no);
+        var dock = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+        DockPanel.SetDock(buttons, Dock.Right);
+        dock.Children.Add(buttons);
+        dock.Children.Add(info);
+        return dock;
     }
 
     private UIElement ProcessList(Func<List<string>> get, Action<List<string>> set, double height)

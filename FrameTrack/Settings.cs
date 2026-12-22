@@ -55,6 +55,8 @@ public class AppSettings
     public bool HideWhenGameNotFocused { get; set; } = true;
     public int AutoHideDelayMs { get; set; } = 1500;
     public bool LockPosition { get; set; } = true;
+    /// <summary>Leave the overlay out of screenshots and recordings, and hide it while a snipping tool is open.</summary>
+    public bool HideFromScreenshots { get; set; } = true;
     public int PollingRateMs { get; set; } = 250;
     public bool StartWithWindows { get; set; } = false;
     /// <summary>Look for new releases on GitHub at startup and twice a day.</summary>

@@ -58,6 +58,7 @@ public sealed class OverlayWindow : Window
         {
             _hwnd = new WindowInteropHelper(this).Handle;
             ApplyClickThrough();
+            ApplyCaptureVisibility();
         };
         SizeChanged += (_, _) => Reposition();
         MouseLeftButtonDown += OnMouseDown;
@@ -81,7 +82,7 @@ public sealed class OverlayWindow : Window
     {
         _s = s;
         _view.Build(s);
-
+        ApplyCaptureVisibility();
 
         _shiftTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(s.PixelShiftIntervalSec, 5, 3600));
         if (s.PixelShift && !_shiftTimer.IsEnabled) _shiftTimer.Start();
@@ -185,6 +186,15 @@ public sealed class OverlayWindow : Window
     }
 
     /// <summary>Games sometimes push themselves above other topmost windows; call this periodically.</summary>
+    private void ApplyCaptureVisibility()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        var want = _s.HideFromScreenshots ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE;
+        if (Native.GetWindowDisplayAffinity(_hwnd, out var now) && now == want) return;
+        if (!Native.SetWindowDisplayAffinity(_hwnd, want))
+            Log.Write("Couldn't change screenshot visibility, error " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+    }
+
     public void KeepOnTop()
     {
         if (_hwnd != IntPtr.Zero && IsVisible)

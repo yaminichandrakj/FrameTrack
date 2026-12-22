@@ -52,7 +52,16 @@ public static class Program
             if (File.Exists(real)) File.Copy(real, AppSettings.FilePath, true);
         }
 
-        using var mutex = new Mutex(true, preview ? "FrameTrack.Preview" : "FrameTrack.SingleInstance", out var isNew);
+        var mutexName = preview ? "FrameTrack.Preview" : "FrameTrack.SingleInstance";
+        var mutex = new Mutex(true, mutexName, out var isNew);
+        // Right after an update the old copy may still be closing: give it a moment before calling it "already running".
+        for (var i = 0; !isNew && i < 25; i++)
+        {
+            mutex.Dispose();
+            Thread.Sleep(200);
+            mutex = new Mutex(true, mutexName, out isNew);
+        }
+        using var ownedMutex = mutex;
         if (!isNew)
         {
             System.Windows.MessageBox.Show("FrameTrack is already running. Look for it in the system tray.", "FrameTrack");
@@ -69,6 +78,14 @@ public static class Program
         var controller = new Controller(app, preview);
         app.Startup += (_, _) => controller.Start();
         app.Exit += (_, _) => controller.Dispose();
+        // The installer sets this event to ask FrameTrack to close properly before replacing its files.
+        using var quit = preview ? null : new EventWaitHandle(false, EventResetMode.AutoReset, "FrameTrack.Quit");
+        if (quit != null)
+            ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => app.Dispatcher.BeginInvoke(() =>
+            {
+                Log.Write("Closing for an update");
+                app.Shutdown();
+            }), null, Timeout.Infinite, true);
         app.Run();
     }
 }
@@ -93,10 +110,15 @@ public sealed class Controller : IDisposable
     private bool _gameActive;
     private string? _gameExe;
     private DateTime _lastGameSeen = DateTime.MinValue;
-    private bool _userHidden, _userForced, _preview;
+    private bool _userHidden, _userForced, _preview, _capturing;
+    private readonly List<string> _recentApps = new();
 
     /// <summary>The last foreground app seen, offered as "add to games" in settings.</summary>
     public string? LastForegroundExe { get; private set; }
+    /// <summary>The app the overlay last appeared for in "Only in games" mode.</summary>
+    public string? LastGameExe { get; private set; }
+    /// <summary>Apps recently in front, newest first, so any of them can be marked as a game or not.</summary>
+    public IReadOnlyList<string> RecentApps => _recentApps;
     public SensorService? Sensors => _sensors;
     public PresentMonService? PresentMon => _presentMon;
     public AppSettings Settings => _s;
@@ -186,6 +208,9 @@ public sealed class Controller : IDisposable
         RegisterHotkeys();
         ApplyStartup();
         StartUpdateChecks();
+#if UPDATE_TEST
+        if (Environment.GetEnvironmentVariable("FRAMETRACK_TEST_FEED") != null) TestUpdateNow();
+#endif
 
         _detectTimer.Tick += (_, _) => Tick();
         _detectTimer.Start();
@@ -247,7 +272,24 @@ public sealed class Controller : IDisposable
 
     private void Tick()
     {
+        // While picking an area for a screenshot, keep everything as it was and just step out of the way.
+        var capturing = GameDetector.IsCapturing();
+        if (capturing)
+        {
+            if (_gameActive) _lastGameSeen = DateTime.UtcNow;
+            if (!_capturing) { _capturing = true; UpdateVisibility(); }
+            return;
+        }
+        _capturing = false;
+
         var (isGame, exe, pid) = GameDetector.Check(_s, _ownPid);
+        if (exe != null && !string.Equals(exe, "FrameTrack.exe", StringComparison.OrdinalIgnoreCase)
+            && !(_recentApps.Count > 0 && string.Equals(_recentApps[0], exe, StringComparison.OrdinalIgnoreCase)))
+        {
+            _recentApps.RemoveAll(x => string.Equals(x, exe, StringComparison.OrdinalIgnoreCase));
+            _recentApps.Insert(0, exe);
+            if (_recentApps.Count > 6) _recentApps.RemoveAt(6);
+        }
         if (exe != null && !string.Equals(exe, "FrameTrack.exe", StringComparison.OrdinalIgnoreCase)) LastForegroundExe = exe;
 
         if (isGame)
@@ -255,6 +297,8 @@ public sealed class Controller : IDisposable
             if (!_gameActive || !string.Equals(exe, _gameExe, StringComparison.OrdinalIgnoreCase))
             {
                 _gameExe = exe;
+                Log.Write("Game in front: " + exe);
+                if (!string.Equals(LastGameExe, exe, StringComparison.OrdinalIgnoreCase)) { LastGameExe = exe; RefreshTrayMenu(); }
             }
             if (_presentMon != null) _presentMon.TargetPid = pid;
             _gameActive = true;
@@ -289,9 +333,27 @@ public sealed class Controller : IDisposable
     private void UpdateVisibility()
     {
         if (_overlay == null) return;
-        var visible = (_previewOnly && SnapshotDir == null) || _overlay.EditMode || _preview || _userForced || (!_userHidden && BaseVisible);
+        var visible = (_previewOnly && SnapshotDir == null) || _overlay.EditMode || _preview
+            || (!(_capturing && _s.HideFromScreenshots) && (_userForced || (!_userHidden && BaseVisible)));
         if (visible && !_overlay.IsVisible) { _overlay.Show(); _overlay.Reposition(); }
         else if (!visible && _overlay.IsVisible) _overlay.Hide();
+    }
+
+    /// <summary>Always (or never) treat an app as a game.</summary>
+    public void SetIsGame(string exe, bool isGame)
+    {
+        bool Same(string x) => string.Equals(x.Trim(), exe, StringComparison.OrdinalIgnoreCase);
+        _s.GameProcesses.RemoveAll(Same);
+        _s.IgnoredProcesses.RemoveAll(Same);
+        (isGame ? _s.GameProcesses : _s.IgnoredProcesses).Add(exe);
+        if (!isGame)
+        {
+            if (string.Equals(_gameExe, exe, StringComparison.OrdinalIgnoreCase)) { _gameActive = false; _gameExe = null; }
+            if (string.Equals(LastGameExe, exe, StringComparison.OrdinalIgnoreCase)) LastGameExe = null;
+        }
+        _s.Save();
+        RefreshTrayMenu();
+        UpdateVisibility();
     }
 
     private void ToggleOverlay()
@@ -474,6 +536,15 @@ public sealed class Controller : IDisposable
             menu.Items.Add(new Forms.ToolStripMenuItem($"What's new in {update.Version.ToString(3)} (GitHub)", null, (_, _) => OpenUrl(update.PageUrl)));
             menu.Items.Add(new Forms.ToolStripSeparator());
         }
+        if (LastGameExe is { } lastGame)
+        {
+            menu.Items.Add(new Forms.ToolStripMenuItem($"Don't show over {lastGame}", null, (_, _) =>
+            {
+                SetIsGame(lastGame, false);
+                _settingsWindow?.SyncFromSettings();
+            }));
+            menu.Items.Add(new Forms.ToolStripSeparator());
+        }
         menu.Items.Add(new Forms.ToolStripMenuItem("Show overlay") { Enabled = false });
         foreach (var mode in new[] { OverlayMode.Auto, OverlayMode.Always, OverlayMode.Off })
         {
@@ -521,6 +592,18 @@ public sealed class Controller : IDisposable
 
     private void StartUpdateChecks()
     {
+        if (!_previewOnly)
+        {
+            var result = UpdateService.TakePendingResult();
+            if (result is { } r)
+            {
+                Log.Write(r.ok ? $"Updated to {r.version}" : $"Update to {r.version} didn't install");
+                if (r.ok) ShowBalloon("FrameTrack was updated", $"You now have {r.version}.");
+                else ShowBalloon("The update didn't install", $"You still have {UpdateService.CurrentVersion.ToString(3)}. Click to download {r.version} yourself.",
+                    () => OpenUrl(UpdateService.ReleasesPage), 8000);
+            }
+            Task.Run(UpdateService.CleanUpDownloads);
+        }
         var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_previewOnly ? 1 : 20) };
         first.Tick += (_, _) => { first.Stop(); if (_s.CheckForUpdates) _ = CheckForUpdatesAsync(manual: false); };
         first.Start();
@@ -537,6 +620,7 @@ public sealed class Controller : IDisposable
         try
         {
             AvailableUpdate = await UpdateService.CheckAsync();
+            _updateTimer.Interval = TimeSpan.FromHours(12);
             UpdateStatus = AvailableUpdate == null
                 ? $"You're up to date ({UpdateService.CurrentVersion.ToString(3)})."
                 : $"FrameTrack {AvailableUpdate.Version.ToString(3)} is available.";
@@ -551,6 +635,7 @@ public sealed class Controller : IDisposable
         {
             UpdateStatus = "Couldn't check for updates: " + ex.Message;
             Log.Write(UpdateStatus);
+            _updateTimer.Interval = TimeSpan.FromMinutes(15); // probably offline: try again soon
         }
         finally
         {
@@ -587,13 +672,16 @@ public sealed class Controller : IDisposable
             }
             UpdateStatus = "Installing\u2026 FrameTrack will restart.";
             UpdateStateChanged?.Invoke();
-            UpdateService.RunInstaller(path);
-            _app.Shutdown();
+            // Stay open until the installer asks us to close. If it ends without doing that, it failed and we carry on.
+            var code = await UpdateService.RunInstallerAsync(path, update);
+            UpdateService.ClearPending();
+            throw new IOException($"the installer stopped before it could update (code {code}). Your current version is unchanged.");
         }
         catch (Exception ex)
         {
             UpdateStatus = "Update failed: " + ex.Message;
             Log.Write(UpdateStatus);
+            ShowBalloon("The update didn't install", ex.Message + " Click to download it yourself.", () => OpenUrl(update.PageUrl), 8000);
         }
         finally
         {
@@ -601,6 +689,16 @@ public sealed class Controller : IDisposable
             UpdateStateChanged?.Invoke();
         }
     }
+
+#if UPDATE_TEST
+    /// <summary>Test builds only (never released): check and install straight away, with no clicks.</summary>
+    public async void TestUpdateNow()
+    {
+        await CheckForUpdatesAsync(manual: true);
+        Log.Write("Update check: " + UpdateStatus);
+        InstallUpdate();
+    }
+#endif
 
     public static void OpenUrl(string url)
     {
