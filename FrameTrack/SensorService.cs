@@ -205,7 +205,9 @@ public sealed class SensorService : IDisposable
         }
 
         var cpu = _computer.Hardware.Where(h => h.HardwareType == HardwareType.Cpu).ToList();
-        var mem = _computer.Hardware.Where(h => h.HardwareType == HardwareType.Memory).ToList();
+        // LibreHardwareMonitor lists "Virtual Memory" (/vram: RAM plus page file) before the real RAM (/ram), with the
+        // same sensor names, so the RAM has to be asked for by id.
+        var mem = _computer.Hardware.Where(h => h.HardwareType == HardwareType.Memory && h.Identifier.ToString() == "/ram").ToList();
         // Prefer a discrete GPU over integrated graphics.
         var gpu = _computer.Hardware.Where(h => GpuOrder.Contains(h.HardwareType))
             .OrderBy(h => Array.IndexOf(GpuOrder, h.HardwareType)).Take(1).ToList();

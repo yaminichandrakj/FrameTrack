@@ -30,7 +30,7 @@ Uninstall it from Windows Settings → Apps. A portable zip (`FrameTrack-win-x64
 the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) and PawnIO installed yourself.
 
 FrameTrack runs as administrator, because hardware sensors and PresentMon both need it. Turn on
-**Settings → Behaviour → Start with Windows** to start it at logon without an admin prompt (it uses a scheduled task).
+**Settings → General → Start with Windows** to start it at logon without an admin prompt (it uses a scheduled task).
 
 ## Hotkeys (changeable)
 
@@ -46,8 +46,8 @@ Right-click the tray icon for modes and settings. Settings are stored in `%APPDA
 ## Game detection
 
 A window counts as a game if its exe is in the **Games** list, or if it covers the whole monitor and is not in the
-**Ignored** list (browsers, Discord, video players and so on). If you play a game windowed, add it from
-Settings → Behaviour → "Add the last app I had in front". Games in exclusive fullscreen can't show any overlay window,
+**Ignored** list (browsers, Discord, video players and so on). If you play a game windowed, choose
+**Always** next to it under Settings → Games (apps you recently had in front are listed there). Games in exclusive fullscreen can't show any overlay window,
 so use borderless mode.
 
 ## Build

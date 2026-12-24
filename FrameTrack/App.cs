@@ -235,6 +235,7 @@ public sealed class Controller : IDisposable
         {
             _recorder.Dispose();
             _recorder = null;
+            RefreshTrayMenu();
             ShowBalloon("Recording stopped", $"{RecordedRows} rows saved to {Path.GetFileName(RecordingFile)}");
             return;
         }
@@ -247,6 +248,7 @@ public sealed class Controller : IDisposable
                 .SelectMany(g => g.Values.Where(v => v.Enabled).Select(v => ($"{g.Label} {v.Name}".Trim(), v))).ToList();
             _recorder.WriteLine("Time," + string.Join(",", _recordColumns.Select(c => Csv(c.header))));
             RecordedRows = 0;
+            RefreshTrayMenu();
             ShowBalloon("Recording started", "Saving stats to " + Path.GetFileName(RecordingFile));
         }
         catch (Exception ex)
@@ -262,7 +264,7 @@ public sealed class Controller : IDisposable
             data.TryGetValue(c.value.SensorId, out var s) && !float.IsNaN(s.Value)
                 ? (s.Value / (c.value.Divisor == 0 ? 1 : c.value.Divisor)).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
                 : "");
-        _recorder!.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + "," + string.Join(",", cells));
+        _recorder!.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + "," + string.Join(",", cells));
         RecordedRows++;
     }
 
@@ -561,7 +563,7 @@ public sealed class Controller : IDisposable
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem(_overlay?.EditMode == true ? "Lock position" : "Move / resize overlay", null,
             (_, _) => SetEditMode(!(_overlay?.EditMode ?? false))));
-        menu.Items.Add(new Forms.ToolStripMenuItem(IsRecording ? "Stop recording" : "Start recording", null, (_, _) => { ToggleRecording(); RefreshTrayMenu(); }));
+        menu.Items.Add(new Forms.ToolStripMenuItem(IsRecording ? "Stop recording" : "Start recording", null, (_, _) => ToggleRecording()));
         menu.Items.Add(new Forms.ToolStripMenuItem("Settings\u2026", null, (_, _) => OpenSettings()) { Font = new Font(Forms.Control.DefaultFont, System.Drawing.FontStyle.Bold) });
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem("Exit", null, (_, _) => _app.Shutdown()));
