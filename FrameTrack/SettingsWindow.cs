@@ -824,7 +824,7 @@ public sealed partial class SettingsWindow : Window
         _page.Children.Add(Card("About", about));
 
         var updates = new StackPanel();
-        updates.Children.Add(Switch("Check for updates automatically", "Looks at GitHub when FrameTrack starts and twice a day, and tells you when a new version is out.",
+        updates.Children.Add(Switch("Check for updates automatically", "Looks at GitHub when FrameTrack starts and every hour, and shows a small card when a new version is out.",
             () => S.CheckForUpdates, v => S.CheckForUpdates = v));
         var check = Btn("Check now", () => _ = _c.CheckForUpdatesAsync(manual: true));
         check.HorizontalAlignment = HorizontalAlignment.Left;

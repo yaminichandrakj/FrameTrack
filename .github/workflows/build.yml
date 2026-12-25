@@ -103,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [in-app, damaged, locked, from-released]
+        scenario: [in-app, notice, damaged, locked, from-released]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4

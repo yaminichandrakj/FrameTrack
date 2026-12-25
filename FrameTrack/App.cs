@@ -84,6 +84,7 @@ public static class Program
             ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => app.Dispatcher.BeginInvoke(() =>
             {
                 Log.Write("Closing for an update");
+                controller.PrepareToClose();
                 app.Shutdown();
             }), null, Timeout.Infinite, true);
         app.Run();
@@ -110,7 +111,7 @@ public sealed class Controller : IDisposable
     private bool _gameActive;
     private string? _gameExe;
     private DateTime _lastGameSeen = DateTime.MinValue;
-    private bool _userHidden, _userForced, _preview, _capturing;
+    private bool _userHidden, _userForced, _preview, _capturing, _closing;
     private readonly List<string> _recentApps = new();
 
     /// <summary>The last foreground app seen, offered as "add to games" in settings.</summary>
@@ -140,6 +141,9 @@ public sealed class Controller : IDisposable
         _app = app;
         _previewOnly = previewOnly;
     }
+
+    /// <summary>Call before the app shuts down, so windows closing one after another do not bring the overlay back.</summary>
+    public void PrepareToClose() => _closing = true;
 
     public void Start()
     {
@@ -209,7 +213,7 @@ public sealed class Controller : IDisposable
         ApplyStartup();
         StartUpdateChecks();
 #if UPDATE_TEST
-        if (Environment.GetEnvironmentVariable("FRAMETRACK_TEST_FEED") != null) TestUpdateNow();
+        if (Environment.GetEnvironmentVariable("FRAMETRACK_TEST_FEED") != null && Environment.GetEnvironmentVariable("FRAMETRACK_TEST_NOTICE") == null) TestUpdateNow();
 #endif
 
         _detectTimer.Tick += (_, _) => Tick();
@@ -334,7 +338,7 @@ public sealed class Controller : IDisposable
 
     private void UpdateVisibility()
     {
-        if (_overlay == null) return;
+        if (_overlay == null || _closing) return; // closing settings during an update would otherwise try to show a closed window
         var visible = (_previewOnly && SnapshotDir == null) || _overlay.EditMode || _preview
             || (!(_capturing && _s.HideFromScreenshots) && (_userForced || (!_userHidden && BaseVisible)));
         if (visible && !_overlay.IsVisible) { _overlay.Show(); _overlay.Reposition(); }
@@ -566,7 +570,7 @@ public sealed class Controller : IDisposable
         menu.Items.Add(new Forms.ToolStripMenuItem(IsRecording ? "Stop recording" : "Start recording", null, (_, _) => ToggleRecording()));
         menu.Items.Add(new Forms.ToolStripMenuItem("Settings\u2026", null, (_, _) => OpenSettings()) { Font = new Font(Forms.Control.DefaultFont, System.Drawing.FontStyle.Bold) });
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add(new Forms.ToolStripMenuItem("Exit", null, (_, _) => _app.Shutdown()));
+        menu.Items.Add(new Forms.ToolStripMenuItem("Exit", null, (_, _) => { _closing = true; _app.Shutdown(); }));
         var old = _tray.ContextMenuStrip;
         _tray.ContextMenuStrip = menu;
         old?.Dispose();
@@ -590,8 +594,10 @@ public sealed class Controller : IDisposable
 
     // ---------- updates ----------
 
-    private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromHours(12) };
-    private Version? _notifiedVersion;
+    // Looks at the clock every minute instead of using one long timer, which would stand still while the PC sleeps.
+    private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromMinutes(1) };
+    private DateTime _nextUpdateCheck = DateTime.MinValue, _lastUpdateCheck = DateTime.MinValue, _noticeAfter = DateTime.MinValue;
+    private UpdateNotice? _notice;
 
     public UpdateInfo? AvailableUpdate { get; private set; }
     public string UpdateStatus { get; private set; } = "";
@@ -613,11 +619,27 @@ public sealed class Controller : IDisposable
             }
             Task.Run(UpdateService.CleanUpDownloads);
         }
-        var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_previewOnly ? 1 : 20) };
-        first.Tick += (_, _) => { first.Stop(); if (_s.CheckForUpdates) _ = CheckForUpdatesAsync(manual: false); };
+        var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_previewOnly ? 1 : 4) };
+        first.Tick += (_, _) => { first.Stop(); CheckIfDue(); };
         first.Start();
-        _updateTimer.Tick += (_, _) => { if (_s.CheckForUpdates) _ = CheckForUpdatesAsync(manual: false); };
+        _updateTimer.Tick += (_, _) => { CheckIfDue(); ShowNoticeIfDue(); };
         _updateTimer.Start();
+    }
+
+    private void CheckIfDue()
+    {
+        if (_s.CheckForUpdates && DateTime.UtcNow >= _nextUpdateCheck) _ = CheckForUpdatesAsync(manual: false);
+    }
+
+    /// <summary>The card in the corner. Waits while a game is in front, and stays away for a day after "Later".</summary>
+    private void ShowNoticeIfDue()
+    {
+        if (AvailableUpdate == null || _previewOnly || !_s.CheckForUpdates || _notice != null || _gameActive || _capturing
+            || UpdateBusy || _settingsWindow?.IsActive == true || DateTime.UtcNow < _noticeAfter) return;
+        _notice = new UpdateNotice(this, () => _noticeAfter = DateTime.UtcNow.AddDays(1));
+        _notice.Closed += (_, _) => _notice = null;
+        _notice.Show();
+        Log.Write($"Update notice shown: {AvailableUpdate.Version.ToString(3)}");
     }
 
     public async Task CheckForUpdatesAsync(bool manual)
@@ -629,28 +651,24 @@ public sealed class Controller : IDisposable
         try
         {
             AvailableUpdate = await UpdateService.CheckAsync();
-            _updateTimer.Interval = TimeSpan.FromHours(12);
+            _lastUpdateCheck = DateTime.UtcNow;
+            _nextUpdateCheck = DateTime.UtcNow.AddHours(1);
             UpdateStatus = AvailableUpdate == null
                 ? $"You're up to date ({UpdateService.CurrentVersion.ToString(3)})."
                 : $"FrameTrack {AvailableUpdate.Version.ToString(3)} is available.";
-            if (AvailableUpdate != null && AvailableUpdate.Version != _notifiedVersion)
-            {
-                _notifiedVersion = AvailableUpdate.Version;
-                ShowBalloon($"FrameTrack {AvailableUpdate.Version.ToString(3)} is available",
-                    "Click to see what's new and update. You can also update from the tray menu.", () => OpenSettings("About"), 8000);
-            }
         }
         catch (Exception ex)
         {
             UpdateStatus = "Couldn't check for updates: " + ex.Message;
             Log.Write(UpdateStatus);
-            _updateTimer.Interval = TimeSpan.FromMinutes(15); // probably offline: try again soon
+            _nextUpdateCheck = DateTime.UtcNow.AddMinutes(5); // probably offline: try again soon
         }
         finally
         {
             UpdateBusy = false;
             RefreshTrayMenu();
             UpdateStateChanged?.Invoke();
+            if (!manual) ShowNoticeIfDue();
         }
     }
 
@@ -716,6 +734,8 @@ public sealed class Controller : IDisposable
 
     public void OpenSettings(string? tab = null)
     {
+        // Opening the window is a good moment to look again; it shows a banner when there is something new.
+        if (!_previewOnly && _s.CheckForUpdates && DateTime.UtcNow - _lastUpdateCheck > TimeSpan.FromMinutes(5)) _ = CheckForUpdatesAsync(manual: false);
         if (_settingsWindow != null) { if (tab != null) _settingsWindow.SelectTab(tab); _settingsWindow.Activate(); return; }
         if (tab != null) SettingsWindow.StartTab = tab;
         _settingsWindow = new SettingsWindow(this);

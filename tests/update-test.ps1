@@ -1,6 +1,6 @@
 # Runs real FrameTrack updates on this machine: installs, replaces and restarts the app.
 # Meant for the GitHub Actions runner only (it installs to Program Files and stops FrameTrack).
-param([Parameter(Mandatory)][ValidateSet('in-app', 'damaged', 'locked', 'from-released')][string]$Scenario)
+param([Parameter(Mandatory)][ValidateSet('in-app', 'notice', 'damaged', 'locked', 'from-released')][string]$Scenario)
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'Only run this on GitHub Actions: it installs and removes FrameTrack.' }
 
@@ -71,6 +71,32 @@ try {
   Write-Host '  ok: new version still running after its temporary files were cleaned up'
   if (Test-Path "$env:TEMP\FrameTrack-update") { throw 'FAILED: downloaded installer left behind' }
   Save-Logs '1-in-app'
+  }
+
+  if ($Scenario -eq 'notice') {
+  Write-Host 'Nobody asks: FrameTrack finds the update itself, shows the card, and its button works'
+  $env:FRAMETRACK_TEST_NOTICE = '1'
+  Reset-App; Install $oldSetup; Write-Feed $sha
+  Start-Process $exe
+  Wait-Until 'the card appears by itself' 45 { Log-Has "Update notice shown: $new" }
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+  $by = { param($n) New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $n) }
+  $card = $null
+  Wait-Until 'the card is on screen' 20 { $script:card = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', (& $by 'FrameTrack update')); $null -ne $script:card }
+  Start-Sleep 1
+  $r = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bmp = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+  [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save("$logs\notice.png")
+  $b = $script:card.Current.BoundingRectangle; Write-Host "  card at $b on $r"
+  if ($b.Right -gt $r.Right -or $b.Bottom -gt $r.Bottom -or $b.Left -lt $r.Left) { throw 'FAILED: the card is partly off the screen' }
+  Start-Sleep 70
+  if ($null -eq [System.Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', (& $by 'FrameTrack update'))) { throw 'FAILED: the card went away by itself' }
+  Write-Host '  ok: it is still there after a minute'
+  $button = $script:card.FindFirst('Descendants', (& $by 'Update now'))
+  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Wait-Until "version $new installed" 120 { (Installed) -eq $new }
+  Wait-Until 'new version reports the update' 60 { Log-Has "Updated to $new" }
+  Save-Logs '5-notice'
   }
 
   if ($Scenario -eq 'damaged') {
