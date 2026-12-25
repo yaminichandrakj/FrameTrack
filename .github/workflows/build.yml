@@ -42,10 +42,10 @@ jobs:
         shell: pwsh
         run: |
           $v = $env:PRESENTMON_VERSION
-          Invoke-WebRequest "https://github.com/GameTechDev/PresentMon/releases/download/v$v/PresentMon-$v-x64.exe" -OutFile out/PresentMon.exe
+          Invoke-WebRequest "https://github.com/GameTechDev/PresentMon/releases/download/v$v/PresentMon-$v-x64.exe" -OutFile out/PresentMon.exe -MaximumRetryCount 6 -RetryIntervalSec 5
           New-Item -ItemType Directory out/licenses | Out-Null
-          Invoke-WebRequest "https://raw.githubusercontent.com/GameTechDev/PresentMon/v$v/LICENSE.txt" -OutFile out/licenses/PresentMon-LICENSE.txt
-          Invoke-WebRequest "https://raw.githubusercontent.com/LibreHardwareMonitor/LibreHardwareMonitor/master/LICENSE" -OutFile out/licenses/LibreHardwareMonitor-LICENSE.txt
+          Invoke-WebRequest "https://raw.githubusercontent.com/GameTechDev/PresentMon/v$v/LICENSE.txt" -OutFile out/licenses/PresentMon-LICENSE.txt -MaximumRetryCount 6 -RetryIntervalSec 5
+          Invoke-WebRequest "https://raw.githubusercontent.com/LibreHardwareMonitor/LibreHardwareMonitor/master/LICENSE" -OutFile out/licenses/LibreHardwareMonitor-LICENSE.txt -MaximumRetryCount 6 -RetryIntervalSec 5
           Copy-Item LICENSE, README.md out/
           Compress-Archive -Path out/* -DestinationPath FrameTrack-win-x64.zip
 
